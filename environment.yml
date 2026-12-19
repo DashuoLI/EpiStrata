@@ -1,0 +1,32 @@
+# The environment the released EpiStrata models were trained and evaluated in
+# (UCLA Hoffman2 cluster, CUDA 11.0 GPUs).  Versions are the ones actually installed
+# in that environment, not minimum requirements.
+#
+#   conda env create -f environment.yml
+#   conda activate epistrata
+#
+# torch 1.7.1+cu110 is not on the default conda channels; it is installed from the
+# PyTorch wheel index in the pip section below.  On a machine with a different CUDA
+# version, replace cu110 with the matching build.
+name: epistrata
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.8.5
+  - numpy=1.19.2
+  - pandas=1.1.5
+  - scipy=1.5.4
+  - scikit-learn=0.24.2
+  - pyyaml=6.0.1
+  - packaging=21.3
+  - tqdm=4.64.1
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cu110
+      - torch==1.7.1+cu110
+      - pytorch-lightning==1.2.10
+      - transformers==4.5.1
+      - tokenizers==0.10.3
+      - tensorboard==2.10.1
+      - pyfasta==0.5.2
