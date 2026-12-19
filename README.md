@@ -2,11 +2,25 @@
 
 ## Overview
 
-`EpiStrata` is a context-aware, mixed-resolution deep learning framework for predicting broad chromatin signals and single-CpG DNA methylation from personal genomes and transcription factor expression. It is built upon the EpiGePT sequence backbone and is implemented in python using pytorch and pytorch-lightning. Here we provide the core codes and the pre-trained models.
+**EpiStrata: multi-scale prediction of chromatin signals and DNA methylation from personal genomes for non-coding variant interpretation.**
 
-`EpiStrata` predicts in two stages. The base model predicts eight chromatin marks and methylation at 128 bp resolution over 128 kb windows. The CpG model predicts methylation at individual CpG sites, on top of the frozen base model, and is the model used for the single-CpG analyses. Neither model takes measured chromatin marks, measured methylation, or any other ground-truth signal as input; the inputs are the personal genome sequence and transcription factor features.
+Deep sequence-to-function models learned gene regulation from a single reference genome and a single genomic scale, so they miss personal variant effects and the cross-scale interplay between chromatin signals and DNA methylation. `EpiStrata` is the first context-aware, mixed-resolution framework that integrates personal genomes and transcription factor expression to jointly predict broad chromatin signals and single-CpG methylation. It is implemented in python using pytorch and pytorch-lightning. Here we provide the core codes and the pre-trained models.
 
-The sequence backbone is [EpiGePT](https://github.com/ZjGaothu/EpiGePT) (Zeng lab); please cite EpiGePT alongside this repository.
+Two innovations drive it:
+
+1) **Cross-sample training on personal genomes.** EpiStrata was trained and evaluated on the methylomes of 487 GTEx samples from 165 donors across 29 tissues, together with eight ENTEx chromatin tracks. Departing from models that optimize absolute methylation alone, a cross-sample loss directly targets methylation *differences* between samples at the same genomic locus, which forces the model to learn variation across tissues and individuals rather than across genomic regions.
+2) **A coupled, two-module architecture across scales.** A long-range genomic language module captures regional chromatin and methylation dependencies, and a nucleotide-resolution U-Net module encodes local sequence context around each CpG. The two are integrated by Feature-wise Linear Modulation (FiLM), so local base-pair representations are conditioned on the broader regulatory state.
+
+On unseen genomic regions, donors and tissues, EpiStrata predicted CpG-level methylation more accurately than existing context-aware models (MELODY-G, MethylProphet) and captured the cross-tissue and cross-individual differences those models largely missed, while improving all eight chromatin tracks over the pretrained model. Adding EpiStrata's predicted epigenome to a genotype-only model (PrediXcan) significantly improved cross-individual gene expression prediction, and EpiStrata inferred strong meQTL directions zero-shot — bringing sequence-based models closer to explaining how personal genetic variation shapes tissue-specific regulation.
+
+This repository provides the two models that make up the framework:
+
+1) **the base model** (`epistrata.base_model`), the long-range module, which predicts eight chromatin tracks and methylation at 128 bp resolution over 128 kb windows;
+2) **the CpG model** (`epistrata.cpg_model`), which predicts methylation at individual CpG sites on top of the frozen base model, and is the model used for the single-CpG analyses.
+
+Neither model takes measured chromatin marks, measured methylation, or any other ground-truth epigenetic signal as input: the inputs are the personal genome sequence and transcription factor features.
+
+The long-range module adapts [EpiGePT](https://github.com/ZjGaothu/EpiGePT) (Zeng lab); please cite EpiGePT alongside this repository.
 
 ## Pre-requisite packages
 
@@ -82,6 +96,8 @@ The CpG model predicts a deviation from the per-CpG Roadmap prior, so the prior 
 ### Pre-trained models
 
 We provide two pre-trained models: the bin-level base model (`fa_classifier_2026-10-15_epoch=05.ckpt`, 846,880,273 bytes) and the single-CpG model (`fa_classifier_2026-10-23_step=120000.ckpt`, 395,927,341 bytes). Due to the limit of file size on GitHub, we deposit these two models on Zenodo:
+
+https://doi.org/10.5281/zenodo.25403112
 
 ```
 sha256  994f578171794f798b08ccd37e0bce8d25a5c03fea9fbc6f72c129460925c26b  fa_classifier_2026-10-15_epoch=05.ckpt
