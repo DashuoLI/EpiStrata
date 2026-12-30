@@ -1,40 +1,3 @@
-"""
-Dataset side of the EpiStrata CpG model.
-
-GenomicData itself stays in dataset.py: it is the shared loader for the per-donor stores and
-the 3M-row CpG table, and the bin-level base model reads it too.
-
-THE THREE LAYERS, three classes because each wraps the last by adopting its
-__dict__ rather than re-reading anything -- the memmaps, the methylation matrix and the CpG index
-are shared, never copied:
-
-    GenomicData          per-CpG __getitem__ (dataset.py)
-      -> FastGenomicData   get_block(): one call per BATCH. Every CpG in a batch shares one cell
-                           line and one 128 kb region, so the region sequence and the TF features
-                           are built once instead of ~7.4 times. Numerically identical to the
-                           per-CpG path, including the lossy float16 round trip in the TF features,
-                           which is kept deliberately: changing it would change the model's input.
-      -> FastGenomicDataV4 appends what the tower needs: seg_bin0, cpg_pos, is_sampled, cpg_ids,
-                           and on the training view the dense extras.
-
-WHAT A BATCH IS
-CrossRegionCpGBlockSampler yields one batch per (cell line, region, +-neighbor_bins) block. A NaN
-in the methylation matrix is missing coverage, not a zero, and those (cell line, CpG) pairs are
-dropped HERE rather than masked in the loss -- per pair, so a site missing in one sample is still
-trained on in the samples that have it.
-
-DENSE SUPERVISION (the training view only)
-Besides the sampler's CpGs, every other usable CpG of the same cell line and region within
-+-(SEG_BINS/2 - dense_context_bins) bins of the centre is appended, so one tower forward is
-supervised by every CpG it can already see. An extra must be in dense_allowed (the training ids, so
-the in-region control CpGs never enter the loss), non-missing for this cell line, and not already
-sampled. Validation and the in-region control use the dense=False view, so they score exactly the
-CpGs the sampler chose.
-
-The released run: 248 samples x 8,339 regions, 3,234,793 CpGs, chr8 + chr18 held out = 642
-regions, 86.99% of training (cell line, CpG) pairs carrying a value.
-"""
-
 import copy
 
 import numpy as np
@@ -532,7 +495,7 @@ class FastGenomicDataV4(FastGenomicData):
         return local
 
     def dense_extras(self, cell, region, center_bin, sampled_ids):
-        """cpg_table rows of the dense extras for one block (see the module docstring)."""
+        """cpg_table rows of the dense extras for one block."""
         half = self.seg_bins // 2 - self.dense_context_bins
         lo_bp = (center_bin - half) * BIN_BP
         hi_bp = (center_bin + half + 1) * BIN_BP

@@ -1,13 +1,3 @@
-"""
-Reader for the compact personal-sequence files (per donor, uint8 ASCII).
-
-    file            (n_donors, n_regions, 128000) uint8      ASCII codes of the donor's sequence
-    file.meta.json  donors, samples (row order of the dataset's other arrays), sample_to_donor
-
-SeqStore(file)[sample_row, region_idx] returns the region's sequence as a str for that SAMPLE, exactly what the old
-per-sample '<U128000' arrays returned. Index it only as [row, region].
-Never np.load these files directly as sequences: row = donor there.
-"""
 import json
 import os
 

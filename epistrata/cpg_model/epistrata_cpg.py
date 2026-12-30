@@ -1,53 +1,3 @@
-"""
-EpiStrata CpG model: methylation at a single CpG, from personal sequence, on top of the frozen
-bin-level base model.
-
-Only the configuration that trained the released checkpoint is kept, as one class.
-
-THE MODEL
-    pred = sigmoid( delta_head( SeqTower(segment, FiLM[base bins]) + CpGAttention )  +  logit(mu) )
-
-  base        the frozen released base model (CPG4_BASE_CKPT): convmodule -> 12-layer encoder -> fc1 -> seq_embed,
-              and fc_epigenetic -> the nine predicted marks per 128 bp bin. No gradient enters it.
-  SeqTower    raw one-hot of SEG_BINS x 128 bp cut from the base's own region_seq:
-              stem k15 -> ResBlocks at 1 bp -> /4 -> /4 -> /8 -> 128 bp bottleneck, aligned with
-              the base's bins -> FiLM per bin from [seq_embed_b, epi_b, in-region flag]
-              (zero-initialised = identity at the start) -> dilated ResBlocks (1,2,4,8,16,
-              ~+-4.4 kb) -> upsample with skips back to 1 bp -> read out at cpg_pos + (-1,0,1)
-              -> Linear -> z_v4
-  CpGAttention  (CPG4_CPG_ATTN=1). Each read-out CpG attends to the decoder's
-              base-pair features at every OTHER CG of the segment within +-1 kb. CG positions come
-              from the input sequence itself (C at i, G at i+1), so train and validation see the
-              same keys and NO MEASURED METHYLATION ENTERS. Learned per-head bias on signed log2
-              distance, a learned null key, output through a ZERO-initialised projection.
-  delta_head  MLP over z_v4 ALONE (CPG4_HEAD_BIN=off). The base's bin features reach the model only
-              through the tower's bottleneck FiLM, not a second time through the head.
-  prior       sigmoid(... + g * logit(mu) + h * [mu missing]), g FIXED at 1 (CPG4_PRIOR_FIXED), so
-              the model predicts the DEVIATION from the per-CpG Roadmap prior. Same construction as
-              the base model's Roadmap offset.
-
-TRAINING
-  * 4 samples at one key in ONE graph (CPG4_TRAIN_CELLS_PER_KEY=4), so the across-sample term is
-    differentiable inside the batch. Costs 4 base forwards per step: the personal genome differs
-    per sample, so they cannot be shared, and accumulation is not an alternative.
-  * loss = per-cell MSE over every CpG in the batch (sampler's + dense extras)
-           + 1.0 * pairwise-difference loss on tissue-variable CpGs (CPG4_PAIRDIFF_*)
-  * DEV_INIT zeroes delta_head's last layer after construction, so step 0 predicts the prior alone.
-  * chr8 + chr18 held out; validation on the 24 long-set samples.
-
-KEPT BUT NOT USED BY forward()
-These four are IN the released checkpoint and load_state_dict(strict=True) needs them. They are
-dead weight at inference and are kept only so the released checkpoint loads:
-    local_encoder   LocalCpGEncoderV3, a +-49 bp path the tower replaced
-    fc_cpg_meth     a local head, LayerNorm(264) -> Linear(264, 1) -> Sigmoid
-    ln_v4_region    LayerNorm(21 * 128), ln_v4_epi LayerNorm(21 * 8)
-    fc_bin_meth     the base's frozen methylation head; never evaluated (its output never reaches
-                    the loss, and only pred_bin_epi is needed, for z_epi)
-
-Everything above the frozen base is new work; the base is EpiGePT (Zeng lab) -- cite it alongside
-this repository.
-"""
-
 import hashlib
 import math
 import os
@@ -677,7 +627,7 @@ class VarKeySampler(AllCellsKeySampler):
 
 
 class EpiStrataCpG(pl.LightningModule):
-    """The released EpiStrata CpG model. See the module docstring for the architecture."""
+    """The released EpiStrata CpG model."""
 
     def __init__(self, pretrained_model, batch_size,
                  hidden_dim=8, fc_last_dim=128,

@@ -1,13 +1,3 @@
-"""
-Reader for the compact motif files (per donor, uint8).
-
-    file            (n_donors, n_bins, 711) uint8        code = round(score / scale), 0 stays 0
-    file.meta.json  donors, samples (order of usable_samples_annot.txt), sample_to_donor, scale
-
-MotifStore(file)[sample_row, bin0:bin1] returns float16 scores (code * scale) for that SAMPLE, exactly what the old
-per-sample float16 arrays returned up to rounding (<= scale / 2 = 0.0625). Index it only as [row, bins].
-Never np.load these files directly as motif scores: row = donor there, and the values are codes.
-"""
 import json
 import os
 

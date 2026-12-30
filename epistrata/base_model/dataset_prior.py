@@ -1,26 +1,3 @@
-"""
-GenomicData + the context-independent methylation prior mu(bin).
-
-Same as dataset.GenomicData, plus a 5th returned tensor, `prior` [n_bins, 2] = (mu, ok):
-
-    mu  -- mean beta at that bin over an EXTERNAL reference panel. EpiStrata uses the Roadmap
-           WGBS prior, averaged within tissue then across the 17 tissues.
-    ok  -- 1.0 where mu is defined, else 0.0 (the model masks these bins out of the loss)
-
-NO LEAVE-ONE-OUT. A prior built FROM the training cells would need sample i's own beta
-subtracted from mu before it could be used as sample i's input:
-
-    mu_loo(i, b) = (sum(b) - beta_i(b)) / (cnt(b) - 1)
-
-EpiStrata does not use such a prior. The Roadmap panel is external -- its donors are
-unrelated to our samples -- so no sample's beta was ever in mu and there is nothing to leave
-out. `prior_loo=True` is refused in the constructor rather than silently honoured, and a
-prior whose metadata lists any of this split's cells is refused too.
-
-With prior_path=None this class is byte-for-byte equivalent to the original GenomicData
-except that it returns a zero `prior` tensor with ok=0.
-"""
-
 import json
 import numpy as np
 import torch
@@ -49,7 +26,7 @@ class GenomicData(Dataset):
                              'setup())')
         if prior_loo:
             raise ValueError('prior_loo=True is not supported: EpiStrata uses an EXTERNAL prior with '
-                             'no sample to leave out (see the module docstring)')
+                             'no sample to leave out')
         print('loading genome data...')
         self.geno_path = path
         from epistrata.base_model.seq_store import open_seq as _open_seq
