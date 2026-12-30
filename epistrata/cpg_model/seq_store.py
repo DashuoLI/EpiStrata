@@ -1,6 +1,5 @@
 """
-Reader for the compact personal-sequence files (per donor, uint8 ASCII), written 2026-10-14
-(training_data/prepare_long248_data/build_long248.py).
+Reader for the compact personal-sequence files (per donor, uint8 ASCII).
 
     file            (n_donors, n_regions, 128000) uint8      ASCII codes of the donor's sequence
     file.meta.json  donors, samples (row order of the dataset's other arrays), sample_to_donor

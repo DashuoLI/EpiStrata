@@ -2,10 +2,8 @@
 EpiStrata base model: bin-level chromatin marks + methylation from personal sequence and TF
 expression, starting at a public locus prior and learning tissue deviation on top of it.
 
-This is the released model (RM6sub24, checkpoint epoch=05), as ONE class.  It replaces the
-four-level chain that trained it -- ExtendedEpiGePT_DtmLayerFixedLoss -> ...LocusMean ->
-...Roadmap -> ...RoadmapRank -- in which each level overrode a few methods of the one below.
-Only the code that the released configuration actually executes is kept; see "Dropped" below.
+This is the released model, as one class.  Only the code that the released configuration
+actually executes is kept.
 
 THE MODEL
 
@@ -27,7 +25,7 @@ THE MODEL
   Where Roadmap has no prior (ok == 0) the offset is 0, so pred = sigmoid(raw) and the model
   predicts unaided (0.5 at step 0).  It is never fed a fabricated prior.
 
-TWO TRAINING CHANGES THAT MATTER (both from the RM4 recipe)
+TWO TRAINING CHANGES THAT MATTER
 
   1. BATCH = ONE REGION x N SAMPLES (`_PairedBatches`).  A batch of independently drawn
      (region, sample) pairs almost never holds two samples of the same bin, so nothing in the
@@ -40,52 +38,25 @@ TWO TRAINING CHANGES THAT MATTER (both from the RM4 recipe)
      that AUC, and scale-free: getting the ORDER right costs nothing even when the magnitudes
      are too small, which they are (spread ~0.3).
 
-  RM6sub24 additionally draws a fresh random SAMPLES_PER_REGION_PASS=24 of the 248 samples of
-  every region each pass (a full 248-sample pass takes ~22 h), and validates on a fixed 2
-  samples per tissue via VAL_SAMPLES_PER_TISSUE.
-
-HISTORY: THE RM1 DOUBLE-SIGMOID BUG (version_601, fixed 2026-09-22).  forward() used to call
-LocusMean.forward, which applies sigmoid() itself whenever fc_meth does not end in a Sigmoid --
-and this model strips that Sigmoid.  RM1 therefore trained pred = sigmoid(logit(mu) +
-sigmoid(raw)): step 0 was sigmoid(logit(mu)+0.5) rather than mu, the reachable range was
-[mu, sigmoid(logit(mu)+1)] so it could never predict BELOW the prior, and bins without a prior
-were confined to [0.5, 0.731].  The old guard only checked that the Linear was zero, which it
-was.  Flattening removes the trap at the source: there is now a single forward().
+  Training additionally draws a fresh random SAMPLES_PER_REGION_PASS=24 of the 248 samples of
+  every region each pass, and validates on a fixed 2 samples per tissue via
+  VAL_SAMPLES_PER_TISSUE.
 
 TRIPWIRE.  The buffer _roadmap_offset_mode (= 2.0, "fixed") is saved in every checkpoint.  A
 scorer that builds a prior-less model and asserts "no unexpected keys" therefore FAILS on an
-EpiStrata checkpoint instead of silently scoring sigmoid(raw) as a beta -- which is what
-happened to RM1v2 (r2op -33.8).
+EpiStrata checkpoint instead of silently scoring sigmoid(raw) as a beta.
 
 LOGGED.  val_meth_r2 and per-marker val_epi_r2_mNN; val_meth_r2_prior (the step-0 predictor
 alone) and val_meth_gain = val_meth_r2 - val_meth_r2_prior, THE NETWORK'S OWN SHARE; the same
 two restricted to prior-covered bins (_cov); val_mu_ok_sup, the fraction of supervised bins
 with a prior; val_pair_acc, the within-bin pair ordering accuracy == the per-CpG AUC, computed
-during training; val_backbone_drift from the warm start.
-
-DROPPED relative to the four-class chain (none of it ran in the released model; the launcher
-loop__L248X_RM6recipe_sub24.sh pins every one of these):
-  * meth_loss families mae | huber | bce          (METH_LOSS=mse)
-  * the 'ordinal' methylation head and n_buckets  (METH_HEAD_MODE=sigmoid)
-  * locus_mix, the denoising target mu-blend      (LOCUS_MIX=0.0; 0 == no blend)
-  * the L2-SP penalty                             (L2SP_LAMBDA=0.0).  set_l2sp_reference() is
-    KEPT: the trainer calls it and val_backbone_drift reports drift from that anchor even
-    though nothing penalises it.
-  * lr_conv > 0, which pulls base.convmodule into its own optimiser group  (LR_CONV=0)
-  * legacy_double_sigmoid, the RM1 reproduction   (LEGACY_DOUBLE_SIGMOID=0)
-  * prior_offset=False, i.e. the model without the Roadmap offset  (PRIOR_OFFSET=1)
-  * OVERFIT_N_REGIONS, a diagnostic that trains and validates on the same few regions
-  * SAMPLES_PER_TISSUE_PASS, superseded here by SAMPLES_PER_REGION_PASS
-  * get_seq_embed() and _masked_mse(), which nothing called
-Also dropped: LocusMean's monkey-patch of the parent module's GenomicData.  setup() now builds
-the prior-carrying dataset (dataset_prior.GenomicData) directly, which is what loaded at
-runtime all along.  The constant-valued logs train_locus_mix and train_loss_l2sp are gone.
+during training; val_backbone_drift from the warm start.  set_l2sp_reference() sets the
+anchor that val_backbone_drift is measured from; nothing penalises the drift.
 
 CHECKPOINT COMPATIBILITY.  state_dict keys follow submodule attribute names (base,
-fc_epigenetic, fc_meth) and the epi_w / _roadmap_offset_mode buffers, all unchanged, so the
-released checkpoint loads into this class as it did into the chain.  The saved
-hyper_parameters dict no longer carries l2sp_lambda or meth_loss; construct the model
-explicitly (as the trainer does) rather than via load_from_checkpoint's hparams.
+fc_epigenetic, fc_meth) and the epi_w / _roadmap_offset_mode buffers, so the released
+checkpoint loads into this class.  Construct the model explicitly (as the trainer does)
+rather than via load_from_checkpoint's hparams.
 """
 import numpy as np
 import torch
@@ -102,7 +73,7 @@ torch.backends.cudnn.deterministic = True
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 EPS = 1e-4
-MODE_FIXED = 2.0          # _roadmap_offset_mode: sigmoid(logit(mu) + raw). 1.0 was RM1's bug.
+MODE_FIXED = 2.0
 
 
 def _cell_tissue(ds):
@@ -125,11 +96,11 @@ def _check_checksum(env_var, got, what):
     """Refuse a validation set that is not the released one.
 
     Both halves of the validation split write a checksum (see setup() and _fixed_val_cells).
-    Until 2026-12-18 they only PRINTED it, so a drifted split was caught by reading a log, if at
-    all. Set <env_var> to the expected value and a mismatch stops the run instead.
+    Set <env_var> to the expected value and a mismatch stops the run instead of only being
+    printed.
 
     Unset => no check, so an intentionally different split (a new seed, a new region file) runs
-    without editing code. The released launcher sets both; see env_long248x.sh.
+    without editing code.
     """
     import os
     want = os.environ.get(env_var, '').strip()
@@ -161,8 +132,6 @@ def _fixed_val_cells(ds, cell_tissue, k, seed=4321):
     print('[EpiStrata] fixed validation samples: %d (%d per tissue, %d tissues), checksum=%s '
           '-> val_samples_per_tissue%d.tsv'
           % (len(keep), k, len(set(cell_tissue)), checksum, k))
-    # This is the half that can drift silently: the draw re-runs its RNG every run, so it only
-    # reproduces if the sample table, the tissue set and RandomState are all unchanged too.
     _check_checksum('EXPECT_SAMPLE_CHECKSUM', checksum, 'validation-sample')
     return set(keep)
 
@@ -217,9 +186,6 @@ class _PairedBatches(Sampler):
 
 
 class EpiStrataBase(pl.LightningModule):
-    # Per-marker target variance on the long data (sampled, 200 regions x 24 cells).
-    # Balances the 8 chromatin markers in the epi loss so the high-variance one does not
-    # dominate the gradient.
     DEFAULT_EPI_MARKER_VAR = (0.1459, 1.7350, 0.3358, 0.1941, 0.2062, 0.2492, 0.2496, 0.1561)
 
     def __init__(self, pretrained_model, batch_size,
@@ -265,48 +231,35 @@ class EpiStrataBase(pl.LightningModule):
         self.val_region_frac = float(val_region_frac)
         self.region_split_seed = int(region_split_seed)
 
-        # Roadmap prior
         self.locus_dir = str(locus_dir)
         self.locus_loo = bool(locus_loo)
-        self._cur_mu = None          # set per batch by _take_prior
+        self._cur_mu = None
         self._cur_ok = None
-        self._last_pred = None       # detached, for the validation readouts
-        self._last_pred_g = None     # graph-carrying, for the ranking loss
+        self._last_pred = None
+        self._last_pred_g = None
         self._head_zeroed = False
 
-        # Ranking loss
         self.lambda_rank = float(lambda_rank)
         self.rank_tau = float(rank_tau)
         self.rank_margin = float(rank_margin)
         self.samples_per_batch = int(samples_per_batch)
         self._pair_ok = self._pair_n = None
 
-        # L2-SP anchor: not penalised in the released model, but set_l2sp_reference() is called
-        # by the trainer and val_backbone_drift measures drift from it.
         self._l2sp_ref = None
 
-        # Chromatin head (8 markers).  The trained fc_epigenetic, NOT the pretrained base.fc2:
-        # fc_epigenetic measured better on held-out regions.
         self.fc_epigenetic = nn.Sequential(
             nn.LayerNorm(fc_last_dim),
             nn.Linear(fc_last_dim, hidden_dim)
         )
 
-        # Methylation head (seq_embed + predicted chromatin marks -> 1).  Built WITH the
-        # trailing Sigmoid and stripped just below, so the state_dict layout and the module
-        # indices of the released checkpoint are preserved exactly.
         self.fc_meth = nn.Sequential(
             nn.LayerNorm(fc_last_dim + hidden_dim),
             nn.Linear(fc_last_dim + hidden_dim, 1),
             nn.Sigmoid()
         )
-        # Dropout on the meth-head INPUT.  nn.Dropout has no params -> no state_dict keys, so
-        # older checkpoints still load.  Active only in train mode.
         self.meth_dropout = float(meth_dropout)
         self.md = nn.Dropout(self.meth_dropout)
 
-        # Per-marker weights for the epi loss: each marker's squared error divided by its
-        # variance, renormalised to mean weight 1 so the loss scale stays comparable.
         self.epi_normalize = bool(epi_normalize)
         if self.epi_normalize:
             var = torch.tensor(
@@ -318,7 +271,6 @@ class EpiStrataBase(pl.LightningModule):
             w = torch.ones(hidden_dim, dtype=torch.float32)
         self.register_buffer('epi_w', w)
 
-        # --- the prior offset: forward() needs the PRE-sigmoid value, so drop the Sigmoid ---
         self.fc_meth = nn.Sequential(*[m for m in self.fc_meth
                                        if not isinstance(m, nn.Sigmoid)])
         self.register_buffer("_roadmap_offset_mode", torch.tensor(MODE_FIXED))
@@ -337,7 +289,6 @@ class EpiStrataBase(pl.LightningModule):
               % (self.lambda_rank, self.rank_tau, self.rank_margin, self.samples_per_batch,
                  self.locus_dir, self.locus_loo))
 
-    # ------------------------------------------------------------------ forward
     def forward(self, batch_inputs_seq, batch_inputs_tf):
         """pred_meth = sigmoid(logit(mu) + raw), with the offset zeroed where no prior exists.
 
@@ -347,11 +298,11 @@ class EpiStrataBase(pl.LightningModule):
         x = x.transpose(1, 2)
         x = torch.cat([x, batch_inputs_tf], dim=2)
         x = self.base.encoder(inputs_embeds=x)
-        seq_embed = F.relu(self.base.fc1(x[0]))           # [B, L, 128]
-        pred_epi = self.fc_epigenetic(seq_embed)          # [B, L, 8]  (no activation)
+        seq_embed = F.relu(self.base.fc1(x[0]))
+        pred_epi = self.fc_epigenetic(seq_embed)
         combined = torch.cat([seq_embed, pred_epi], dim=-1)
-        combined = self.md(combined)                      # no-op in eval / p=0
-        raw = self.fc_meth(combined)                      # [B, L, 1]  PRE-sigmoid
+        combined = self.md(combined)
+        raw = self.fc_meth(combined)
 
         mu, ok = self._cur_mu, self._cur_ok
         if mu is None:
@@ -380,7 +331,6 @@ class EpiStrataBase(pl.LightningModule):
         val_backbone_drift."""
         self._l2sp_ref = {n: p.detach().clone() for n, p in self.base.named_parameters()}
 
-    # ------------------------------------------------------------------ losses
     def _meth_loss(self, pred, target, mask):
         """Masked-mean MSE over supervised bins."""
         return (((pred - target) ** 2) * mask).sum() / (mask.sum() + 1e-8)
@@ -388,10 +338,10 @@ class EpiStrataBase(pl.LightningModule):
     def _epi_loss(self, pred, target, mask):
         """Per-marker masked MSE weighted by self.epi_w (variance-normalised), averaged over
         markers, so the high-variance marker no longer dominates."""
-        diff2 = ((pred - target) ** 2) * mask                 # [B, L, 8]
-        se = diff2.sum(dim=(0, 1))                             # [8]
-        n = mask.sum(dim=(0, 1))                               # [8]
-        per_marker_mse = se / (n + 1e-8)                       # [8]
+        diff2 = ((pred - target) ** 2) * mask
+        se = diff2.sum(dim=(0, 1))
+        n = mask.sum(dim=(0, 1))
+        per_marker_mse = se / (n + 1e-8)
         w = self.epi_w.to(per_marker_mse.device)
         return (w * per_marker_mse).sum() / (w.sum() + 1e-8)
 
@@ -413,18 +363,16 @@ class EpiStrataBase(pl.LightningModule):
         c = mf.sum(0).clamp(min=1.0)
         pc = (p - (p * mf).sum(0) / c) * mf
         tc = (t - (t * mf).sum(0) / c) * mf
-        dt = tc.unsqueeze(1) - tc.unsqueeze(0)                    # [B, B, L]
+        dt = tc.unsqueeze(1) - tc.unsqueeze(0)
         dp = pc.unsqueeze(1) - pc.unsqueeze(0)
         valid = (m.unsqueeze(1) & m.unsqueeze(0)) & (dt.abs() >= self.rank_margin)
         vf = valid.to(p.dtype)
         sgn = torch.sign(dt)
         surro = (F.softplus(-sgn * dp / self.rank_tau) * vf).sum()
-        # ties count 0.5, exactly as they do in the AUC this mirrors
         correct = ((((torch.sign(dp) == sgn).to(p.dtype))
                     + 0.5 * (dp == 0).to(p.dtype)) * vf).sum()
         return surro, correct, vf.sum()
 
-    # ------------------------------------------------------------------ 5-tuple batches
     def _take_prior(self, batch):
         """dataset_prior yields (seq, tf, targets, mask, prior); split the prior off and keep
         it for forward()."""
@@ -432,7 +380,6 @@ class EpiStrataBase(pl.LightningModule):
         self._cur_mu, self._cur_ok = prior[..., :1], prior[..., 1:2]
         return (seq, tf, targets, mask)
 
-    # ------------------------------------------------------------------ training
     def training_step(self, batch, batch_idx):
         batch_inputs_seq, batch_inputs_tf, targets, targets_mask = self._take_prior(batch)
         target_epi, target_meth, mask_epi, mask_meth = self._split(targets, targets_mask)
@@ -445,10 +392,8 @@ class EpiStrataBase(pl.LightningModule):
         self.log("train_loss", loss, on_step=True, on_epoch=True, prog_bar=True)
         self.log("train_loss_meth", loss_meth, on_step=True, on_epoch=True, prog_bar=True)
         self.log("train_loss_epi", loss_epi, on_step=True, on_epoch=True, prog_bar=True)
-        # weighted contributions (the ACTUAL emphasis the optimizer sees)
         self.log("train_loss_meth_w", self.lambda_meth * loss_meth, on_step=True, on_epoch=True)
         self.log("train_loss_epi_w", self.lambda_epi * loss_epi, on_step=True, on_epoch=True)
-        # fraction of bins where the Roadmap prior is defined
         self.log("train_mu_ok", self._cur_ok.mean(), on_step=False, on_epoch=True)
 
         if self.lambda_rank <= 0:
@@ -460,14 +405,13 @@ class EpiStrataBase(pl.LightningModule):
         self.log("train_pair_n", n, on_step=False, on_epoch=True)
         return loss + self.lambda_rank * rank
 
-    # ------------------------------------------------------------------ step-0 guard
     def on_train_start(self):
         """Assert on the OUTPUT, not on the weights: one real validation item, zeroed head,
         pred must equal mu where the prior exists and 0.5 where it does not."""
         super().on_train_start()
         mode = float(self._roadmap_offset_mode)
         assert mode == MODE_FIXED, \
-            "checkpoint offset mode %g != %g (fixed); an RM1-era checkpoint?" % (mode, MODE_FIXED)
+            "checkpoint offset mode %g != %g (fixed); a pre-release checkpoint?" % (mode, MODE_FIXED)
         if not self._head_zeroed:
             print("[EpiStrata] head not zeroed this run (resume) -> step-0 check skipped")
             return
@@ -487,11 +431,9 @@ class EpiStrataBase(pl.LightningModule):
         assert err < 1e-4, "[EpiStrata] STEP 0 != PRIOR -- " + msg
         print("[EpiStrata] VERIFIED " + msg)
 
-    # --------------------------------------------------- validation + R^2 statistics
     def on_validation_epoch_start(self):
         H = self.hidden_dim
         dev = self.device
-        # streaming sufficient statistics for R^2 (per epi marker + meth)
         self._epi_n = torch.zeros(H, device=dev)
         self._epi_sy = torch.zeros(H, device=dev)
         self._epi_sy2 = torch.zeros(H, device=dev)
@@ -501,12 +443,10 @@ class EpiStrataBase(pl.LightningModule):
         self._meth_sy2 = torch.zeros(1, device=dev)
         self._meth_sres2 = torch.zeros(1, device=dev)
         self._meth_abs = torch.zeros(1, device=dev)
-        # prior baseline: step-0 predictor over all masked bins, and over covered bins only
         z = lambda: torch.zeros(1, device=dev)
         self._rp_sres2 = z()
         self._rc_n, self._rc_sy, self._rc_sy2 = z(), z(), z()
         self._rc_sres2, self._rc_psres2 = z(), z()
-        # within-bin pair ordering
         self._pair_ok = torch.zeros((), device=dev)
         self._pair_n = torch.zeros((), device=dev)
 
@@ -539,7 +479,6 @@ class EpiStrataBase(pl.LightningModule):
             self._meth_sres2 += (((pm - ym) ** 2) * mm).sum()
             self._meth_abs += ((pm - ym).abs() * mm).sum()
 
-            # the step-0 predictor: mu where the prior exists, 0.5 where it does not
             mu, ok = self._cur_mu.to(ym.dtype), (self._cur_ok > 0.5).to(ym.dtype)
             pp = torch.where(ok > 0.5, mu.clamp(EPS, 1.0 - EPS), torch.full_like(mu, 0.5))
             self._rp_sres2 += (((pp - ym) ** 2) * mm).sum()
@@ -557,10 +496,9 @@ class EpiStrataBase(pl.LightningModule):
 
     def validation_epoch_end(self, outputs):
         eps = 1e-8
-        # epi per-marker R^2 = 1 - SS_res / SS_tot,  SS_tot = sum(y^2) - (sum y)^2 / n
         ss_tot_epi = self._epi_sy2 - (self._epi_sy ** 2) / (self._epi_n + eps)
         r2_epi = 1.0 - self._epi_sres2 / (ss_tot_epi + eps)
-        valid = self._epi_n > 0          # only average markers that had data this epoch
+        valid = self._epi_n > 0
         mean_epi_r2 = (r2_epi[valid].mean() if valid.any()
                        else torch.tensor(float('nan'), device=self.device))
 
@@ -576,7 +514,6 @@ class EpiStrataBase(pl.LightningModule):
         for i in range(self.hidden_dim):
             self.log("val_epi_r2_m%02d" % i, r2_epi[i], prog_bar=False)
 
-        # the prior baseline and the network's own share
         r2p = 1.0 - self._rp_sres2 / (ss_tot_meth + eps)
         sstc = self._rc_sy2 - (self._rc_sy ** 2) / (self._rc_n + eps)
         r2c = 1.0 - self._rc_sres2 / (sstc + eps)
@@ -588,12 +525,9 @@ class EpiStrataBase(pl.LightningModule):
         self.log("val_meth_gain_cov", (r2c - r2pc).squeeze())
         self.log("val_mu_ok_sup", (self._rc_n / (self._meth_n + eps)).squeeze())
 
-        # fraction of within-bin sample pairs ordered correctly == the per-CpG AUC.
-        # 0.5 is chance; the Roadmap prior alone scores exactly 0.5.
         self.log("val_pair_acc", self._pair_ok / self._pair_n.clamp(min=1.0), prog_bar=True)
         self.log("val_pair_n", self._pair_n)
 
-        # drift from the warm start, reported whether or not anything penalises it
         if self._l2sp_ref:
             with torch.no_grad():
                 d = torch.zeros((), device=self.device)
@@ -601,7 +535,6 @@ class EpiStrataBase(pl.LightningModule):
                     d = d + ((p.detach() - self._l2sp_ref[n].to(p.device)) ** 2).sum()
             self.log("val_backbone_drift", d)
 
-    # ----------------------------------------------------------- optimizer + LR
     def configure_optimizers(self):
         optimizer = torch.optim.Adam([
             {'params': self.base.parameters(), 'lr': self.lr_backbone},
@@ -621,26 +554,18 @@ class EpiStrataBase(pl.LightningModule):
             'lr_scheduler': {'scheduler': scheduler, 'interval': 'step', 'frequency': 1},
         }
 
-    # --------------------------------------------------------- data (region split)
     def setup(self, stage=None):
         """Deterministic region-level split: validation = unseen REGIONS x all cells, stable
         across rounds (fixed seed), so held-out regions are never trained on in a later round.
 
-        The dataset is dataset_prior.GenomicData, which carries mu(b) on every batch.  (The
-        chain reached it by monkey-patching the parent module's GenomicData; it is constructed
-        directly here.)"""
+        The dataset is dataset_prior.GenomicData, which carries mu(b) on every batch."""
         train_idx = np.load('EpiGePT/data/encode/train_test_cells.npy')
-        # NOTE: valid_cells.npy (held-out CELLS) is intentionally NOT used; the internal
-        # validation is a region-level split over the training cells.
         dataset = PriorGenomicData(train_idx, prior_path=self.locus_dir,
                                    prior_loo=self.locus_loo)
 
         n_cells = len(dataset.celllines)
         n_regions = len(dataset.region_idx_subset)
 
-        # VAL_REGION_FILE=<tsv with a region_idx column>: hold out exactly those regions
-        # instead of the seeded draw.  long248x uses it, so its held-out windows are the long
-        # set's held-out windows (heldout_val_regions__long248.tsv).
         import os as _os_v
         vfile = _os_v.environ.get('VAL_REGION_FILE', '')
         if vfile:
@@ -659,7 +584,6 @@ class EpiStrataBase(pl.LightningModule):
             n_val = max(1, int(round(self.val_region_frac * n_regions)))
             val_region_pos = set(perm[:n_val].tolist())
 
-        # dataset index = region_position * n_cells + cell_position (GenomicData.__getitem__)
         train_indices, val_indices = [], []
         for rp in range(n_regions):
             base = rp * n_cells
@@ -674,9 +598,6 @@ class EpiStrataBase(pl.LightningModule):
               "| %d train pairs, %d val pairs"
               % (n_regions - n_val, n_val, n_cells, len(train_indices), len(val_indices)))
 
-        # ---- AUDIT: persist the exact held-out val regions + print a checksum ----
-        # The split is deterministic, so this checksum is identical across every run, round and
-        # eval.  A DIFFERENT checksum in any run's log means the split shifted -> not comparable.
         import hashlib
         val_pos_sorted = sorted(val_region_pos)
         val_region_indices = [int(dataset.region_idx_subset[p]) for p in val_pos_sorted]
@@ -698,14 +619,11 @@ class EpiStrataBase(pl.LightningModule):
               % (checksum, out_path))
         _check_checksum('EXPECT_VAL_CHECKSUM', checksum, 'held-out-region')
 
-    # ------------------------------------------------------------------ paired loaders
     def _loader(self, subset, shuffle):
         ds, idx = subset.dataset, subset.indices
         n_cells = len(ds.celllines)
         import os as _os_s
-        # training only: a fresh random subset of samples per region each pass
         per_region = int(_os_s.environ.get('SAMPLES_PER_REGION_PASS', '0')) if shuffle else 0
-        # validation only: a fixed k samples of every tissue, the same every pass
         val_k = 0 if shuffle else int(_os_s.environ.get('VAL_SAMPLES_PER_TISSUE', '0'))
         if val_k > 0:
             keep = _fixed_val_cells(ds, _cell_tissue(ds), val_k)
@@ -721,10 +639,6 @@ class EpiStrataBase(pl.LightningModule):
             print('[EpiStrata] VAL_SAMPLES_PER_TISSUE=%d: validation = %d held-out regions x %d '
                   'fixed samples = %d pairs, same batches every pass (%d batches)'
                   % (val_k, len(bs.by_region), len(keep), len(idx), len(bs)))
-        # BASE_NUM_WORKERS (default 10, what the released run used): loader processes. 10 assumes a
-        # node with at least that many cores free; lower it on a smaller node. The CpG model's
-        # equivalent is CPG_NUM_WORKERS. batch_sampler, not sampler+batch_size: the batches are
-        # already formed (one region x N samples) and PyTorch must not regroup them.
         return DataLoader(ds, batch_sampler=bs,
                           num_workers=int(_os_s.environ.get('BASE_NUM_WORKERS', '10')))
 
@@ -735,6 +649,4 @@ class EpiStrataBase(pl.LightningModule):
         return self._loader(self.dataset_val, False)
 
 
-# The chain's class was named ExtendedEpiGePT at every level; keep the name importable so
-# existing loaders and scorers do not have to change.
 ExtendedEpiGePT = EpiStrataBase

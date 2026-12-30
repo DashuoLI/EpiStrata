@@ -42,34 +42,28 @@ class ExtendedEpiGePT(pl.LightningModule):
         """
         super().__init__()
         self.batch_size = batch_size
-        self.base = pretrained_model  # pre-trained EpiGePT
+        self.base = pretrained_model
         self.fc_last_dim = fc_last_dim
         self.hidden_dim = hidden_dim
 
-        # Deterministic epigenetic prediction (8 markers)
         self.fc_epigenetic = nn.Sequential(
             nn.LayerNorm(fc_last_dim),
             nn.Linear(fc_last_dim, hidden_dim)
         )
 
-        # Methylation prediction head (uses seq_embed + predicted epigenetic signals)
         self.fc_meth = nn.Sequential(
             nn.LayerNorm(fc_last_dim + hidden_dim),
             nn.Linear(fc_last_dim + hidden_dim, 1),
             nn.Sigmoid()
         )
 
-        # EMA buffers for weighted loss
         self.sigmoid_factor = sigmoid_factor
         self.ema_momentum = ema_momentum
         self.register_buffer("avg_loss_meth", torch.tensor(1.0))
         self.register_buffer("avg_loss_kl", torch.tensor(1.0))
 
-        # Prior standard deviation for KL
         self.register_buffer("prior_std", torch.ones(hidden_dim) * prior_std)
 
-        # Save hyperparameters (ignore pretrained_model for PL logging)
-        # self.save_hyperparameters()
         self.save_hyperparameters('batch_size', 'hidden_dim', 'fc_last_dim', 'sigmoid_factor', 'ema_momentum', 'prior_std')
 
 
@@ -88,19 +82,16 @@ class ExtendedEpiGePT(pl.LightningModule):
         - Predict deterministic epigenetic signals
         - Predict methylation from sequence embedding + predicted epigenetic signals
         """
-        # Pretrained sequence encoder
         x = self.base.convmodule(batch_inputs_seq)
         x = x.transpose(1, 2)
         x = torch.cat([x, batch_inputs_tf], dim=2)
         x = self.base.encoder(inputs_embeds=x)
-        seq_embed = F.relu(self.base.fc1(x[0]))  # [B, L, fc_last_dim]
+        seq_embed = F.relu(self.base.fc1(x[0]))
 
-        # Predict epigenetic signals (deterministic)
-        pred_epigenetic = self.fc_epigenetic(seq_embed)  # [B, L, 8]
+        pred_epigenetic = self.fc_epigenetic(seq_embed)
 
-        # Predict methylation using seq_embed + epigenetic prediction
         combined = torch.cat([seq_embed, pred_epigenetic], dim=-1)
-        pred_meth = self.fc_meth(combined)  # [B, L, 1]
+        pred_meth = self.fc_meth(combined)
 
         return pred_epigenetic, pred_meth
 
@@ -108,31 +99,24 @@ class ExtendedEpiGePT(pl.LightningModule):
         batch_inputs_seq, batch_inputs_tf, targets, targets_mask = batch
         B = batch_inputs_seq.size(0)
 
-        # Split targets and masks
-        target_epi = targets[..., :self.hidden_dim]         # [B, L, 8]
-        target_meth = targets[..., self.hidden_dim:]        # [B, L, 1]
-        mask_epi = targets_mask[..., :self.hidden_dim]      # [B, L, 8]
-        mask_meth = targets_mask[..., self.hidden_dim:]     # [B, L, 1]
+        target_epi = targets[..., :self.hidden_dim]
+        target_meth = targets[..., self.hidden_dim:]
+        mask_epi = targets_mask[..., :self.hidden_dim]
+        mask_meth = targets_mask[..., self.hidden_dim:]
 
-        # Forward pass
         pred_epi, pred_meth = self.forward(batch_inputs_seq, batch_inputs_tf)
 
-        # Apply mask
         pred_epi_masked = pred_epi * mask_epi
         pred_meth_masked = pred_meth * mask_meth
         target_epi_masked = target_epi * mask_epi
         target_meth_masked = target_meth * mask_meth
 
-        # Methylation loss (MSE)
         loss_meth = F.mse_loss(pred_meth_masked, target_meth_masked, reduction='sum') / (mask_meth.sum() + 1e-8)
 
-        # KL-like loss: predicted epi vs tissue prior
         loss_kl = ((pred_epi_masked - target_epi_masked) ** 2 / (2 * self.prior_std**2)).mean()
 
-        # Weighted total loss
         loss, w_meth, w_kl = self._compute_weighted_loss(loss_meth, loss_kl)
 
-        # Logging
         self.log("train_loss", loss, on_step=True, on_epoch=True, prog_bar=True)
         self.log("train_loss_meth", loss_meth, on_step=True, on_epoch=True, prog_bar=True)
         self.log("train_loss_kl", loss_kl, on_step=True, on_epoch=True, prog_bar=True)
@@ -142,31 +126,24 @@ class ExtendedEpiGePT(pl.LightningModule):
     def validation_step(self, batch, batch_idx):
         batch_inputs_seq, batch_inputs_tf, targets, targets_mask = batch
 
-        # Split targets and masks
-        target_epi = targets[..., :self.hidden_dim]         # [B, L, 8]
-        target_meth = targets[..., self.hidden_dim:]        # [B, L, 1]
-        mask_epi = targets_mask[..., :self.hidden_dim]      # [B, L, 8]
-        mask_meth = targets_mask[..., self.hidden_dim:]     # [B, L, 1]
+        target_epi = targets[..., :self.hidden_dim]
+        target_meth = targets[..., self.hidden_dim:]
+        mask_epi = targets_mask[..., :self.hidden_dim]
+        mask_meth = targets_mask[..., self.hidden_dim:]
 
-        # Forward pass
         pred_epi, pred_meth = self.forward(batch_inputs_seq, batch_inputs_tf)
 
-        # Apply mask
         pred_epi_masked = pred_epi * mask_epi
         pred_meth_masked = pred_meth * mask_meth
         target_epi_masked = target_epi * mask_epi
         target_meth_masked = target_meth * mask_meth
 
-        # MSE for methylation
         loss_meth = F.mse_loss(pred_meth_masked, target_meth_masked, reduction='sum') / (mask_meth.sum() + 1e-8)
 
-        # KL-like loss for epigenetic signals
         loss_kl = ((pred_epi_masked - target_epi_masked) ** 2 / (2 * self.prior_std**2)).mean()
 
-        # Weighted total loss
         loss, w_meth, w_kl = self._compute_weighted_loss(loss_meth, loss_kl)
 
-        # Logging
         self.log("val_loss", loss, on_step=True, on_epoch=True, prog_bar=True)
         self.log("val_loss_meth", loss_meth, on_step=True, on_epoch=True, prog_bar=True)
         self.log("val_loss_kl", loss_kl, on_step=True, on_epoch=True, prog_bar=True)
@@ -174,7 +151,6 @@ class ExtendedEpiGePT(pl.LightningModule):
         return loss
 
     def configure_optimizers(self):
-        # Train the entire model, including pretrained base
         return torch.optim.Adam([
             {'params': self.base.parameters(), 'lr': 5e-6},
             {'params': self.fc_epigenetic.parameters(), 'lr': 1e-3},
@@ -198,4 +174,3 @@ class ExtendedEpiGePT(pl.LightningModule):
 
     def val_dataloader(self):
         return DataLoader(self.dataset_val, batch_size=self.batch_size, num_workers=10)
-

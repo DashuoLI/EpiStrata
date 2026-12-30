@@ -87,15 +87,11 @@ class EpiGePT(pl.LightningModule):
                                             intermediate_size=1024,
                                             output_hidden_states=False,
                                             output_attentions=False,
-                                            max_position_embeddings=1000)#shape (bs, inp_len, inp_len)
+                                            max_position_embeddings=1000)
 
-#         self.config = EncoderDecoderConfig.from_encoder_decoder_configs(self.config_encoder, self.config_decoder)
         self.encoder = BertModel(config=self.config_encoder)
         self.fc1 = nn.Linear(256+712, 128)
         self.fc2 = nn.Linear(128, 8)
-        # How to add a new layer to an exsiting model
-        # self.fc3 = nn.Linear(8, 1)
-        # https://discuss.pytorch.org/t/load-only-a-part-of-the-network-with-pretrained-weights/88397
 
     def forward(self,batch_inputs_seq,batch_inputs_tf):
         x = self.convmodule(batch_inputs_seq)
@@ -106,12 +102,10 @@ class EpiGePT(pl.LightningModule):
         x = self.fc2(x)
         output = F.relu(x)
         return output
-    
+
     def configure_optimizers(self):
-#         return AdamW(self.parameters(), lr=LEARNING_RATE)
-#        return torch.optim.Adam(self.parameters(),lr=LEARNING_RATE)
         return torch.optim.Adam(filter(lambda p: p.requires_grad, self.parameters()),lr=LEARNING_RATE)
-    
+
     def training_step(self,batch,batch_idx):
         batch_encoder_embeds,batch_inputs_tf,targets,targets_mask = batch
         batch_pre = self.forward(batch_encoder_embeds,batch_inputs_tf)
@@ -123,7 +117,6 @@ class EpiGePT(pl.LightningModule):
         loss = loss_fn(batch_pre,targets)
         num_unmasked_elements = torch.sum(targets_mask)
         loss = loss / (num_unmasked_elements+1e-8)
-#        print(loss)
         self.log('train_loss', loss, on_step=True, on_epoch=True, prog_bar=True)
         return loss
 
@@ -139,8 +132,6 @@ class EpiGePT(pl.LightningModule):
         loss = loss_fn(batch_pre,targets)
         num_unmasked_elements = torch.sum(targets_mask)
         loss = loss / (num_unmasked_elements+1e-8)
-#         roc = roc_auc_score(targets.cpu().numpy(),batch_pre.cpu().numpy(),average='macro') 
-#         print('acc ',acc)
         self.log('val_loss', loss, on_step=True, on_epoch=True, prog_bar=True)
         return loss
 

@@ -14,7 +14,7 @@ def seq2mat(seq):
     seq = seq.upper()
     h = 4
     w = len(seq)
-    mat = np.zeros((h, w), dtype=bool)  # True or false in mat
+    mat = np.zeros((h, w), dtype=bool)
     for i in range(w):
         if seq[i] != 'N':
             mat[acgt2num[seq[i]], i] = 1.
@@ -67,7 +67,6 @@ def model_predict_embed(model,seq_embeds, local_seq_embeds, cpg_bin_idx):
     return pred_bin, pred_cpg_meth
 
 
-
 def verify_loaded(model, ret_dict, path, expected_uninitialized=()):
     """Positive proof that the checkpoint actually landed in `model`.
 
@@ -85,8 +84,6 @@ def verify_loaded(model, ret_dict, path, expected_uninitialized=()):
             uninitialized.append(k)
             continue
         v_ckpt = ret_dict[k]
-        # The model may already be on GPU (e.g. a sub-module carried over from an
-        # earlier load) while ret_dict is on CPU -- torch.equal needs one device.
         a, b = v_model.detach().cpu(), v_ckpt.detach().cpu()
         if a.shape != b.shape:
             differed.append('{} shape {} vs ckpt {}'.format(k, tuple(a.shape), tuple(b.shape)))
@@ -124,11 +121,7 @@ def load_weights(model,path,allow_missing=(),allow_unexpected=()):
     whitelist still raises, so a genuine architecture mismatch is never silenced.
     """
     map_location = 'cuda:0' if torch.cuda.is_available() else torch.device('cpu')
-    # weights_only is ONLY supported for newer torch versions (e.g., >=2)
-    # ret_dict = torch.load('pretrainModel/model.ckpt',map_location=map_location, weights_only=False)['state_dict']
-    # ret_dict = torch.load('pretrainModel/model.ckpt',map_location=map_location)['state_dict']
     ret_dict = torch.load(path,map_location="cpu")['state_dict']
-    # del ret_dict['encoder.embeddings.position_ids']
     if not allow_missing and not allow_unexpected:
         model.load_state_dict(ret_dict)
     else:
@@ -154,7 +147,6 @@ def get_motif_score(tf_list, motif2tf, isContain, region_file, motifscan_file, s
     motifscore = np.empty((len(regions), len(tf_list)), dtype = 'float32')
     count = 0
     f_motifscan = open(motifscan_file,'r')
-    #skip header
     line = f_motifscan.readline()
     print(line)
     line = f_motifscan.readline()

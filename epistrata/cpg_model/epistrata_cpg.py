@@ -2,27 +2,12 @@
 EpiStrata CpG model: methylation at a single CpG, from personal sequence, on top of the frozen
 bin-level base model.
 
-Flattened on 2026-12-18 from the five-class chain
-
-    ExtendedEpiGePT(pl.LightningModule)   ..._cpg_loadOld_frozen.py      frozen base + CpG head
-      -> ..._crossregion.py               held-out-chromosome split
-      -> ..._crossregion_fast.py          one base forward per batch
-      -> ..._crossregion_v3.py            wide branch + low-methylation aux (both OFF)
-      -> ..._crossregion_v4.py            the SeqTower
-
-in which each level overrode a few methods of the one below, selected by ~130 CPG4_* environment
-switches. Only the configuration that trained the RELEASED checkpoint is kept:
-
-    checkpoints_2026-10-06_stage2_c21L248x_noLocal_priorDev_none_s2only_gnnobincpgattnL_diag_20261023_134555/
-    fa_classifier_2026-10-23_step=120000.ckpt
-
-i.e. launch10.sh arm `c21L248x_noLocal_priorDev_none_s2only` + option `gnnobincpgattnL`, over the
-defaults in stage1_arms/prB60k.env and the data paths in stage1_arms/l248x_cpg.env.
+Only the configuration that trained the released checkpoint is kept, as one class.
 
 THE MODEL
     pred = sigmoid( delta_head( SeqTower(segment, FiLM[base bins]) + CpGAttention )  +  logit(mu) )
 
-  base        frozen RM6sub24 (CPG4_BASE_CKPT): convmodule -> 12-layer encoder -> fc1 -> seq_embed,
+  base        the frozen released base model (CPG4_BASE_CKPT): convmodule -> 12-layer encoder -> fc1 -> seq_embed,
               and fc_epigenetic -> the nine predicted marks per 128 bp bin. No gradient enters it.
   SeqTower    raw one-hot of SEG_BINS x 128 bp cut from the base's own region_seq:
               stem k15 -> ResBlocks at 1 bp -> /4 -> /4 -> /8 -> 128 bp bottleneck, aligned with
@@ -30,7 +15,7 @@ THE MODEL
               (zero-initialised = identity at the start) -> dilated ResBlocks (1,2,4,8,16,
               ~+-4.4 kb) -> upsample with skips back to 1 bp -> read out at cpg_pos + (-1,0,1)
               -> Linear -> z_v4
-  CpGAttention  THE ARM'S ONE CHANGE (CPG4_CPG_ATTN=1). Each read-out CpG attends to the decoder's
+  CpGAttention  (CPG4_CPG_ATTN=1). Each read-out CpG attends to the decoder's
               base-pair features at every OTHER CG of the segment within +-1 kb. CG positions come
               from the input sequence itself (C at i, G at i+1), so train and validation see the
               same keys and NO MEASURED METHYLATION ENTERS. Learned per-head bias on signed log2
@@ -51,37 +36,13 @@ TRAINING
   * chr8 + chr18 held out; validation on the 24 long-set samples.
 
 KEPT BUT NOT USED BY forward()
-These four are built by the chain unconditionally, so they are IN the released checkpoint and
-load_state_dict(strict=True) needs them. They are dead weight at inference and are kept only so the
-released checkpoint loads:
-    local_encoder   LocalCpGEncoderV3, the +-49 bp path the tower replaced   (CPG4_RESIDUAL=0)
-    fc_cpg_meth     the v3 local head, LayerNorm(264) -> Linear(264, 1) -> Sigmoid
-    ln_v4_region    LayerNorm(21 * 128), ln_v4_epi LayerNorm(21 * 8)         (CPG4_HEAD_BIN=off)
+These four are IN the released checkpoint and load_state_dict(strict=True) needs them. They are
+dead weight at inference and are kept only so the released checkpoint loads:
+    local_encoder   LocalCpGEncoderV3, a +-49 bp path the tower replaced
+    fc_cpg_meth     a local head, LayerNorm(264) -> Linear(264, 1) -> Sigmoid
+    ln_v4_region    LayerNorm(21 * 128), ln_v4_epi LayerNorm(21 * 8)
     fc_bin_meth     the base's frozen methylation head; never evaluated (its output never reaches
                     the loss, and only pred_bin_epi is needed, for z_epi)
-
-DROPPED, each with the released setting that pins it
-    TF path, all of it       CPG4_TF_ATTN / TF_ATTN_LOCAL / FILM_TF / TFDIFF unset, TF_LOCAL=0
-                             (TFCrossAttention, the tf_* branches, the opt1/opt2/opt5 arms). TF
-                             reaches the CpG model only through the frozen base.
-    local/residual path      CPG4_RESIDUAL=0 -- the head reads the tower alone (the module stays,
-                             see above, but logit_old is never computed)
-    the v3 wide branch       CPG3_WIDE=0 (WideContext); the aux objective CPG3_AUX=0
-    bin features in the head CPG4_HEAD_BIN=off
-    mean / track / mix heads CPG4_MEAN_HEAD=0, TRACK_HEAD=0, MIX_HEAD=0, FACTORIZE=0
-    spread + r_between terms CPG4_SD_WEIGHT=0, RBETWEEN_WEIGHT=0
-    resampling, CpG dropping CPG4_RESAMPLE=off, DROP_FRAC=0
-    the bp-local tower       CPG4_TOWER_ARCH=unet (BpLocalTower)
-    tower warm start         CPG4_TOWER_INIT="" (load_tower_weights); concat5_tile_from, which the
-                             entry point calls only when INIT != NONE, and this arm is INIT=NONE
-    the wide tap             CPG4_TAP=0
-    local FiLM               CPG4_LOCAL_FILM=0
-    GroupNorm alternatives   CPG4_TOWER_NORM=gn (ChannelLayerNorm, TOWER_LEVEL)
-    base unfreezing          CPG4_UNFREEZE_LAYERS=0, UNFREEZE_CONV=0, FC1_TRAINABLE=0, TF_ONLY=0
-    stratified validation    CPG4_VAL_STRATIFY=0
-    tissue mixing / LTO      CPG_TISSUE_MIX=0, CPG_TRAIN_CELLS_EXCLUDE unset (the 2026-12 arms)
-    the inherited forward()  L1's 4-argument forward ran the LOCAL path; on this model it would
-                             silently return a prediction with no tower and no prior. It now raises.
 
 Everything above the frozen base is new work; the base is EpiGePT (Zeng lab) -- cite it alongside
 this repository.
@@ -97,7 +58,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from epistrata.cpg_model.config import *                                    # noqa: F401,F403
+from epistrata.cpg_model.config import *
 from epistrata.cpg_model.config_crossregion import (VAL_SPLIT_MODE, VAL_CHROMS, VAL_REGION_FRAC, VAL_SEED,
                                            VAL_CELL_SUBSAMPLE, VAL_MAX_BATCHES, INREGION_VAL_FRAC)
 from epistrata.cpg_model.dataset_cpg import (BINS_PER_REGION, BIN_BP, GenomicData, FastGenomicData,
@@ -107,120 +68,82 @@ from epistrata.cpg_model.dataset_cpg import (BINS_PER_REGION, BIN_BP, GenomicDat
 
 import pytorch_lightning as pl
 
-# One-hot row indices for C and G, used to find CG dinucleotides in a segment (the CpG attention's
-# keys and the _cg_count metric). acgt2num is defined in dataset.py, NOT in config.py -- assuming
-# the `from config import *` above supplied it is what broke job 5606903.
 _C = acgt2num['C']
 _G = acgt2num['G']
 
-# --------------------------------------------------------------------------- released constants
-# Every value below is the one the released checkpoint was ACTUALLY trained with, read from the
-# run's own log -- not from a launcher default, which only says what a switch falls back to:
-#
-#   EpiGePT_appendlayer_personaldata_cpg_Resplit/logs/v4_interactive/
-#   2026-10-06_stage2_c21L248x_noLocal_priorDev_none_s2only_gnnobincpgattnL.diag.20261023_134555.log
-#
-# Its header dumps every CPG3_*/CPG4_*/CPG_* the run resolved, and the model then prints the
-# geometry it built. Two values in an earlier draft of this file were wrong because they were taken
-# from a launcher default instead: CPG3_VAL_MAX_BATCHES (4800, not uncapped) and CPG3_LOWDENS_MAX_CG
-# (20, not 10). Check that log, not a loop__*.sh, before changing anything here.
-#
-# A switch absent from the log's dump was unset and took its module default; the two that matter are
-# TF_EXPR_IN_PAD = FILM_TF or TF_ATTN or TF_ATTN_LOCAL = False (so no TF rides in region_tf's padding
-# column) and CPG4_MSE_MASKED_ONLY = 0.
-#
-# Paths stay configurable (further down) because they are machine-specific; the architecture does
-# not, because changing it makes the released checkpoint unloadable.
-#
-# Also fixed by the run, and asserted nowhere in this file because the trainer owns them:
-# precision 16 (AMP, min loss scale 1.0), gradient clipping off, 120,001 steps, validation every
-# 10,000, checkpoint every 10,000, CPG4_LR_SCHED=const (so configure_optimizers returns a bare
-# optimiser and no scheduler is saved).
 
-# tower geometry
-SEG_BINS = 72                       # CPG4_SEG_BINS      72 x 128 bp = 9.2 kb segment
-CHANNELS = (128, 128, 192, 256)     # CPG4_CHANNELS
-STRIDES = (4, 4, 8)                 # 1 bp -> 4 -> 16 -> 128 bp, the base's bin size
-ENC_BLOCKS = 2                      # CPG4_ENC_BLOCKS
-DEC_BLOCKS = 1                      # CPG4_DEC_BLOCKS
-BOTTLENECK_DILATIONS = (1, 2, 4, 8, 16)   # CPG4_BOTTLENECK_DILATIONS, ~+-4.4 kb
-FILM = True                         # CPG4_FILM          conditioning on the base's bins
-SKIP_FINE = True                    # CPG4_SKIP_FINE     1 bp / 4 bp skip connections
-READOUT_OFFSETS = (-1, 0, 1)        # CPG4_READOUT_OFFSETS; cpg_pos is the C, cpg_pos + 1 the G
-Z_DIM = 128                         # CPG4_Z_DIM
-TOWER_NORM = 'gn'                   # CPG4_TOWER_NORM    GroupNorm(1, ch) -- the "gn" of the arm name
+SEG_BINS = 72
+CHANNELS = (128, 128, 192, 256)
+STRIDES = (4, 4, 8)
+ENC_BLOCKS = 2
+DEC_BLOCKS = 1
+BOTTLENECK_DILATIONS = (1, 2, 4, 8, 16)
+FILM = True
+SKIP_FINE = True
+READOUT_OFFSETS = (-1, 0, 1)
+Z_DIM = 128
+TOWER_NORM = 'gn'
 
-# the CpG-to-CpG attention, this arm's one change
-CPG_ATTN = True                     # CPG4_CPG_ATTN=1
-CPG_ATTN_RADIUS = 1000              # CPG4_CPG_ATTN_RADIUS
-CPG_ATTN_HEADS = 4                  # CPG4_CPG_ATTN_HEADS
-CPG_ATTN_DIM = 16                   # CPG4_CPG_ATTN_DIM  per head
+CPG_ATTN = True
+CPG_ATTN_RADIUS = 1000
+CPG_ATTN_HEADS = 4
+CPG_ATTN_DIM = 16
 
-# head
-HEAD_BIN = 'off'                    # CPG4_HEAD_BIN=off  the head reads z_v4 alone
-CONCAT5 = True                      # CPG4_CONCAT5=1
-CONCAT_N = 10                       # CPG4_CONCAT_N=10   2N+1 = 21 bins pooled into z_region/z_epi
-DELTA_HIDDEN = 128                  # CPG4_DELTA_HIDDEN
-Z_LN = False                        # CPG4_Z_LN=0        ln_v4 is Identity: the readout's scale is learned
-RESIDUAL = False                    # CPG4_RESIDUAL=0    standalone tower, no local path
-LOCAL_WINDOW = 1024                 # CPG3_LOCAL_WINDOW  local_encoder's window (structural only)
-LOCAL_TAU = 30                      # CPG3_LOCAL_TAU
-CENTER_POOL_BP = 32                 # CPG3_CENTER_POOL_BP
+HEAD_BIN = 'off'
+CONCAT5 = True
+CONCAT_N = 10
+DELTA_HIDDEN = 128
+Z_LN = False
+RESIDUAL = False
+LOCAL_WINDOW = 1024
+LOCAL_TAU = 30
+CENTER_POOL_BP = 32
 
-# prior
-PRIOR = True                        # CPG4_PRIOR_DIR is set
-PRIOR_FIXED = True                  # CPG4_PRIOR_FIXED=1 g = 1, frozen
-DEV_INIT = True                     # CPG4_DEV_INIT=1    zero the head so step 0 = the prior
+PRIOR = True
+PRIOR_FIXED = True
+DEV_INIT = True
 PRIOR_EPS = 1e-3
 
-# dense supervision
-DENSE = True                        # CPG4_DENSE=1
-DENSE_CONTEXT_BINS = 16             # CPG4_DENSE_CONTEXT_BINS
-DENSE_MAX = 96                      # CPG4_DENSE_MAX
+DENSE = True
+DENSE_CONTEXT_BINS = 16
+DENSE_MAX = 96
 
-# batching and loss
-MULTICELL = 4                       # CPG4_TRAIN_CELLS_PER_KEY=4
-PAIRDIFF_WEIGHT = 1.0               # CPG4_PAIRDIFF_WEIGHT=1
-PAIRDIFF_KEYS = True                # CPG4_PAIRDIFF_KEYS=1  batches centred on tissue-variable CpGs
-LOSS = 'mse'                        # CPG4_LOSS
-LOW_WEIGHT = 1.0                    # CPG4_LOW_WEIGHT=1 -> _train_loss is the plain MSE
-LOW_THRESH = 0.5                    # CPG4_LOW_THRESH   (metrics only at LOW_WEIGHT == 1)
-LOW_MAXCG = 0                       # CPG4_LOW_MAXCG=0: the low-mask puts no CpG-count ceiling on a site
-LOWDENS_MAX_CG = 20                 # CPG3_LOWDENS_MAX_CG default (unset in the run): CpGs in the
-                                    # local window below which val_lowdens_* is reported
-TRAIN_MAX_CPGS = 32                 # CPG_TRAIN_MAX_CPGS
-TRAIN_NEIGHBOR_BINS = 4             # CPG_TRAIN_NEIGHBOR_BINS
+MULTICELL = 4
+PAIRDIFF_WEIGHT = 1.0
+PAIRDIFF_KEYS = True
+LOSS = 'mse'
+LOW_WEIGHT = 1.0
+LOW_THRESH = 0.5
+LOW_MAXCG = 0
+LOWDENS_MAX_CG = 20
+TRAIN_MAX_CPGS = 32
+TRAIN_NEIGHBOR_BINS = 4
 
-# validation
-VAL_EXTRA = True                    # CPG4_VAL_EXTRA=1
-VAL_ALLCELLS = True                 # CPG4_VAL_ALLCELLS=1  keys x ALL cells, so r_between is real
-VAL_MAX_CPGS_V4 = 32                # CPG4_VAL_MAX_CPGS
-VAL_NEIGHBOR_BINS_V4 = 4            # CPG4_VAL_NEIGHBOR_BINS
-VAL_MIN_SAMPLES = 2                 # r_between needs >= this many samples per CpG
-VAL_MAX_CPGS = 16                   # CPG_VAL_MAX_CPGS   -- the v3-level pair, distinct from the
-VAL_NEIGHBOR_BINS = 1               # CPG_VAL_NEIGHBOR_BINS  CPG4_* ones above (32 / 4)
-V3_VAL_MAX_BATCHES = 4800           # CPG3_VAL_MAX_BATCHES -- NOT the config's 1000; the run logs
-                                    # 'validation truncated to 4800 batches (config 1000): val_loss is
-                                    # NOT comparable', so this number is part of what the metrics mean
-VAL_VAR_BATCHES = 4800              # CPG4_VAL_VAR_BATCHES
-SPARSE_CELLS = (10, 11, 12, 15, 16, 17)   # the sparse strata of CPG4_VAL_CLS
-FREEZE_EVAL = True                  # CPG_FREEZE_EVAL   keep the frozen base in eval() mode
+VAL_EXTRA = True
+VAL_ALLCELLS = True
+VAL_MAX_CPGS_V4 = 32
+VAL_NEIGHBOR_BINS_V4 = 4
+VAL_MIN_SAMPLES = 2
+VAL_MAX_CPGS = 16
+VAL_NEIGHBOR_BINS = 1
+V3_VAL_MAX_BATCHES = 4800
+VAL_VAR_BATCHES = 4800
+SPARSE_CELLS = (10, 11, 12, 15, 16, 17)
+FREEZE_EVAL = True
 
-# optimiser (from the s2only arm: stage 2 directly, with stage-1's from-scratch rates)
-LR_OLD_CONV = 1e-4                  # CPG4_LR_OLD_CONV
-LR_OLD_HEAD = 2e-4                  # CPG4_LR_OLD_HEAD
-LR_TOWER = 5e-4                     # CPG4_LR_TOWER
-LR_NEW = 5e-4                       # CPG4_LR_NEW
-PRIOR_LR = 1e-3                     # CPG4_PRIOR_LR     h only, no weight decay
-WEIGHT_DECAY = 1e-4                 # CPG4_WEIGHT_DECAY
-WD_TOWER = 0.05                     # CPG4_WD_TOWER     the tower's conv/linear weights
-OLD_TRAINABLE = True                # CPG4_OLD_TRAINABLE=1 (no effect at RESIDUAL=0)
+LR_OLD_CONV = 1e-4
+LR_OLD_HEAD = 2e-4
+LR_TOWER = 5e-4
+LR_NEW = 5e-4
+PRIOR_LR = 1e-3
+WEIGHT_DECAY = 1e-4
+WD_TOWER = 0.05
+OLD_TRAINABLE = True
 
-# --------------------------------------------------------------- machine-specific, still from env
-PRIOR_DIR = os.environ.get('CPG4_PRIOR_DIR', '')          # per-CpG Roadmap prior (mu.npy)
-PAIRDIFF_MASK = os.environ.get('CPG4_PAIRDIFF_MASK', '')  # bool[n_cpg], the tissue-variable CpGs
+PRIOR_DIR = os.environ.get('CPG4_PRIOR_DIR', '')
+PAIRDIFF_MASK = os.environ.get('CPG4_PAIRDIFF_MASK', '')
 VAL_VAR_MASK = os.environ.get('CPG4_VAL_VAR_MASK', '') or PAIRDIFF_MASK
-VAL_CLS = os.environ.get('CPG4_VAL_CLS', '')              # int[n_cpg], CGI x density strata
+VAL_CLS = os.environ.get('CPG4_VAL_CLS', '')
 NUM_WORKERS = int(os.environ.get('CPG_NUM_WORKERS', '4'))
 PREFETCH_FACTOR = int(os.environ.get('CPG_PREFETCH_FACTOR', '2'))
 PERSISTENT_WORKERS = NUM_WORKERS > 0
@@ -234,11 +157,10 @@ if not PRIOR_DIR and os.environ.get('CPG4_PRIOR', '0') != '1':
 
 
 def _gn(ch):
-    """The tower's normalisation: CPG4_TOWER_NORM=gn, the 'gn' of the released arm's name.
+    """The tower's normalisation (CPG4_TOWER_NORM=gn).
 
     GroupNorm(1, ch) normalises each segment on its own, which is what lets v4_grouped_infer batch
-    segments and get the same features as one at a time. The CPG4_TOWER_NORM=none and =ln ablations
-    (nn.Identity and a per-base-pair ChannelLayerNorm) are not in the released model.
+    segments and get the same features as one at a time.
     """
     return nn.GroupNorm(1, ch)
 
@@ -279,7 +201,7 @@ class Up1d(nn.Module):
 class CpGAttention(nn.Module):
     """CPG4_CPG_ATTN (see the setting). x (c0, S) decoder features, seg (4, S) one-hot, offsets (K,) query positions
     -> (K, z_dim), zero at init."""
-    SIDE = 12                                              # log2 distance buckets per side: 2..3, 4..7, ..., >= 4096
+    SIDE = 12
 
     def __init__(self, c0, z_dim, heads, dim, radius):
         super().__init__()
@@ -305,19 +227,19 @@ class CpGAttention(nn.Module):
         H, D = self.h, self.d
         offsets = offsets.long().clamp(0, S - 1)
         K = offsets.numel()
-        pos = torch.nonzero((seg[1, :-1] > 0.5) & (seg[2, 1:] > 0.5), as_tuple=False).view(-1)   # C of every CG
+        pos = torch.nonzero((seg[1, :-1] > 0.5) & (seg[2, 1:] > 0.5), as_tuple=False).view(-1)
         idx = torch.cat([offsets, pos])
-        f = self.ln(x[:, idx].t().float())                 # (K + M, c0), fp32
+        f = self.ln(x[:, idx].t().float())
         q = self.q(f[:K]).view(K, H, D)
-        null = (q * self.k_null.view(1, H, D)).sum(-1, keepdim=True) / math.sqrt(D)          # (K, H, 1)
+        null = (q * self.k_null.view(1, H, D)).sum(-1, keepdim=True) / math.sqrt(D)
         if pos.numel():
             k = self.k(f[K:]).view(-1, H, D)
             v = self.v(f[K:]).view(-1, H, D)
-            rel = pos.view(1, -1) - offsets.view(-1, 1)                                     # (K, M)
-            ok = (rel.abs() > 1) & (rel.abs() <= self.radius)                               # not itself, in range
+            rel = pos.view(1, -1) - offsets.view(-1, 1)
+            ok = (rel.abs() > 1) & (rel.abs() <= self.radius)
             lg = torch.einsum('khd,mhd->khm', q, k) / math.sqrt(D) + self.dist(self.bucket(rel)).permute(0, 2, 1)
             lg = lg.masked_fill(~ok.unsqueeze(1), float('-inf'))
-            w = torch.softmax(torch.cat([null, lg], dim=-1), dim=-1)                       # null key never masked
+            w = torch.softmax(torch.cat([null, lg], dim=-1), dim=-1)
             o = w[..., :1] * self.v_null.view(1, H, D) + torch.einsum('khm,mhd->khd', w[..., 1:], v)
         else:
             o = self.v_null.view(1, H, D).expand(K, H, D)
@@ -325,8 +247,8 @@ class CpGAttention(nn.Module):
 
 def _ids_to_numpy(x):
     """CpG ids as a numpy array. Lightning moves the whole batch to the training device, so these arrive as CUDA
-    tensors and np.asarray on one raises 'can't convert cuda:0 device type tensor to numpy' (hit on GPU
-    2026-09-15; CPU tests cannot see it because there every tensor is already on the host)."""
+    tensors and np.asarray on one raises 'can't convert cuda:0 device type tensor to numpy' (CPU tests
+    cannot see it because there every tensor is already on the host)."""
     if hasattr(x, 'detach'):
         x = x.detach()
     if hasattr(x, 'cpu'):
@@ -366,14 +288,8 @@ class SeqTower(nn.Module):
     seg (1, 4, S) one-hot | cond (1, S/128, cond_dim) | offsets (K,) CpG position inside the
     segment  ->  (K, z_dim).
 
-    Flattened to the released geometry: the CPG4_TAP wide branch, the CPG4_FILM_TF / CPG4_TF_ATTN
-    TF branches and the CPG4_TOWER_LEVEL projection are gone (all off, see the module docstring), so
-    _film takes `cond` alone and there is no branch-mismatch check left to make.
-
-    forward_batched is gone too. It pushed several segments through in one pass, but never
-    implemented the cross-CpG pass, so it raised on a CPG4_CPG_ATTN tower -- which this always is.
-    Inference does not need it: v4_grouped_infer.tower_batched routes a CpG-attention tower to its
-    own tower_batched_cpgattn, which applies the attention per segment exactly as forward() does.
+    For batched inference, v4_grouped_infer.tower_batched routes a CpG-attention tower to its own
+    tower_batched_cpgattn, which applies the attention per segment exactly as forward() does.
     The attribute names forward() uses (stem, enc0, down1, film, bottleneck, dec2, up2, readout,
     cpg_attn, skip_fine, readout_offsets) are part of that contract: v4_grouped_infer reads them
     directly, so renaming one breaks inference silently.
@@ -423,7 +339,7 @@ class SeqTower(nn.Module):
         h2 = self.enc2(self.down2(h1))
         h3 = self.down3(h2)
         if self.film is not None:
-            gb = self.film(cond.float()).transpose(1, 2)          # (1, 2*c3, bins)
+            gb = self.film(cond.float()).transpose(1, 2)
             gamma, beta = gb.chunk(2, dim=1)
             h3 = h3 * (1 + gamma.to(h3.dtype)) + beta.to(h3.dtype)
         h3 = self.bottleneck(h3)
@@ -431,9 +347,9 @@ class SeqTower(nn.Module):
         x = self.up1(x)
         x = self.dec1(x + h1 if self.skip_fine else x)
         x = self.up0(x)
-        x = self.dec0(x + h0 if self.skip_fine else x)            # (1, c0, S)
+        x = self.dec0(x + h0 if self.skip_fine else x)
         idx = (offsets.view(-1, 1) + self.readout_offsets.view(1, -1)).clamp(0, x.size(-1) - 1)
-        g = x[0][:, idx]                                          # (c0, K, R)
+        g = x[0][:, idx]
         g = g.permute(1, 0, 2).reshape(idx.size(0), -1)
         z = self.readout(g)
         if self.cpg_attn is not None:
@@ -527,7 +443,7 @@ class LocalCpGEncoderV3(nn.Module):
         x = torch.cat([x, self.positional_channel.expand(K, -1, -1)], dim=1)
         h = self.relu(self.conv1(x))
         h = self.relu(self.conv2(h))
-        h = self.relu(self.conv3(h))                   # (K, embed_dim, L)
+        h = self.relu(self.conv3(h))
         return h[:, :, self.center - self.center_half:self.center + self.center_half].mean(dim=-1)
 
 class AllCellsKeySampler(CrossRegionCpGBlockSampler):
@@ -536,7 +452,7 @@ class AllCellsKeySampler(CrossRegionCpGBlockSampler):
     The parent draws max_batches uniformly from the (key, cell) cross product (`total = n_keys * n_cells`), which is
     right for val_loss -- it spreads the budget over as many distinct loci as possible -- but starves r_between: a
     (region, bin) block is then almost never drawn twice, so almost no CpG reaches VAL_MIN_SAMPLES. Measured on
-    version_11083 (1000 batches, 24 cells): val_rbetween_n was 572 CpGs at ~32 CpGs per batch, i.e. only ~19 blocks
+    an earlier run (1000 batches, 24 cells): val_rbetween_n was 572 CpGs at ~32 CpGs per batch, i.e. only ~19 blocks
     drawn >= 2 times, so val_rbetween_sparse rested on ~2 samples per CpG over ~19 loci. A 2-sample per-CpG mean is
     also attenuated -- within-CpG variance is 0.335 of the total, so reliability is 0.80 at k=2 against 0.988 at
     k=41, shrinking r by ~sqrt(0.80) -- which is why that run read 0.45 where the 41-sample benchmark reads 0.607.
@@ -557,9 +473,8 @@ class AllCellsKeySampler(CrossRegionCpGBlockSampler):
             raise ValueError('AllCellsKeySampler needs max_batches; it is the fixed validation sampler')
         if kw.get('shuffle', True):
             raise ValueError('AllCellsKeySampler is for the unshuffled validation loader')
-        # dropped: the CPG4_VAL_STRATIFY check that val_cls must be supplied; strata are not used
         self._val_cls_arr = val_cls
-        super().__init__(dataset, max_batches=None, **kw)   # build the groups, skip the parent's key x cell draw
+        super().__init__(dataset, max_batches=None, **kw)
         self._key_cpgs = {}
         self._key_seed = 0 if self.seed is None else int(self.seed)
         self._fixed = self._pick_keys(int(max_batches))
@@ -576,7 +491,7 @@ class AllCellsKeySampler(CrossRegionCpGBlockSampler):
         for d in range(-self.neighbor_bins, self.neighbor_bins + 1):
             b = center_bin + d
             if b < 0 or b >= BINS_PER_REGION:
-                continue                       # a neighbour bin never spills into the adjacent region
+                continue
             if d == 0:
                 p = j
             else:
@@ -608,11 +523,9 @@ class AllCellsKeySampler(CrossRegionCpGBlockSampler):
     def _key_order(self, rng):
         """The order keys are offered in: a uniform permutation.
 
-        CPG4_VAL_STRATIFY=0, so the chain's draw weighted toward sparse keys (Efraimidis-Spirakis
-        weighted sampling without replacement, with CPG4_VAL_STRATIFY_FLOOR keeping unsparse keys in
-        the running) is not used. The released run logs 'validation keys drawn uniformly'. Only the
-        order keys are OFFERED in ever depended on this; what gets scored is built by
-        _key_cpgs_for() either way, so the metric was unchanged by it.
+        CPG4_VAL_STRATIFY=0: keys are not weighted toward sparse ones. The released run logs
+        'validation keys drawn uniformly'. Only the order keys are OFFERED in depends on this;
+        what gets scored is built by _key_cpgs_for() either way.
         """
         return rng.permutation(self.n_keys)
     def _pick_keys(self, k):
@@ -623,9 +536,9 @@ class AllCellsKeySampler(CrossRegionCpGBlockSampler):
             ids = [c * self.n_keys + int(j) for c in range(self.n_cells)]
             live = [v for v in ids if self._batch_for(v, None) is not None]
             if not live:
-                continue                       # every cell is missing this block
+                continue
             if picked and len(picked) + len(live) > k:
-                break                          # taking it would break the budget; keys stay whole
+                break
             picked.extend(live)
             if len(picked) >= k:
                 break
@@ -653,7 +566,7 @@ class MultiCellKeySampler(AllCellsKeySampler):
 
     def __init__(self, dataset, cells_per_key, max_batches=None, val_cls=None, seed=None, key_mask=None, **kw):
         self._k = int(cells_per_key)
-        self._key_mask = key_mask                 # CPG4_PAIRDIFF_KEYS: bool over all CpGs; set BEFORE super() picks keys
+        self._key_mask = key_mask
         super().__init__(dataset, max_batches=max_batches or 10 ** 9, val_cls=val_cls, seed=seed, **kw)
         if key_mask is not None:
             print('v4: training keys CENTRED on masked CpGs (CPG4_PAIRDIFF_KEYS) -- %s of %s keys have >= 1 masked CpG '
@@ -679,7 +592,7 @@ class MultiCellKeySampler(AllCellsKeySampler):
         if hit is not None:
             return hit
         cap = self.max_cpgs
-        self.max_cpgs = 10 ** 9                   # the uncapped window from the parent
+        self.max_cpgs = 10 ** 9
         try:
             cpgs = super()._key_cpgs_for(j)
         finally:
@@ -730,7 +643,7 @@ class VarKeySampler(AllCellsKeySampler):
     MultiCellKeySampler under CPG4_PAIRDIFF_KEYS. Deterministic for a given seed."""
 
     def __init__(self, dataset, key_mask, **kw):
-        self._key_mask = np.asarray(key_mask, dtype=bool)     # BEFORE super(), which picks the keys
+        self._key_mask = np.asarray(key_mask, dtype=bool)
         super().__init__(dataset, **kw)
 
     def _key_order(self, rng):
@@ -748,7 +661,7 @@ class VarKeySampler(AllCellsKeySampler):
         cap = self.max_cpgs
         self.max_cpgs = 10 ** 9
         try:
-            cpgs = super()._key_cpgs_for(j)                   # caches the uncapped window; overwritten below
+            cpgs = super()._key_cpgs_for(j)
         finally:
             self.max_cpgs = cap
         if len(cpgs) > cap:
@@ -763,23 +676,21 @@ class VarKeySampler(AllCellsKeySampler):
         return cpgs
 
 
-
 class EpiStrataCpG(pl.LightningModule):
-    """The released EpiStrata CpG model. See the module docstring for the architecture and
-    for what the chain had here that this does not."""
+    """The released EpiStrata CpG model. See the module docstring for the architecture."""
 
     def __init__(self, pretrained_model, batch_size,
                  hidden_dim=8, fc_last_dim=128,
                  local_embed_dim=128, neighbor_bins=2,
                  cpg_sigmoid_factor: float = 50.0):
         """
-        pretrained_model : the loaded bin-level base (EpiStrataBase / the RM6sub24 checkpoint).
+        pretrained_model : the loaded bin-level base (EpiStrataBase, released checkpoint).
                            Its .base, .fc_epigenetic and .fc_meth are taken and frozen.
         batch_size       : kept only because save_hyperparameters records it (10 in the released run).
 
         neighbor_bins defaults to 2 and is then OVERWRITTEN below with CONCAT_N (10). That looks
-        wrong and is deliberate: in the chain, save_hyperparameters() ran at this level, before the
-        v4 subclass replaced the attribute, so every released checkpoint records
+        wrong and is deliberate: in the code that trained the released checkpoint,
+        save_hyperparameters() ran before the attribute was replaced, so the checkpoint records
         'neighbor_bins': 2 while the model actually pooled 2*10+1 = 21 bins. Keeping the stale
         default here reproduces that record exactly. Do not "fix" it to CONCAT_N: the attribute the
         model uses is set after save_hyperparameters, which is what the released file holds.
@@ -791,62 +702,44 @@ class EpiStrataCpG(pl.LightningModule):
         self.local_embed_dim = local_embed_dim
         self.neighbor_bins = neighbor_bins
         self.cpg_sigmoid_factor = cpg_sigmoid_factor
-        # saved BEFORE neighbor_bins is overwritten, so hyper_parameters matches the released
-        # checkpoint: {'batch_size': 10, 'hidden_dim': 8, 'fc_last_dim': 128,
-        #              'local_embed_dim': 128, 'neighbor_bins': 2, 'cpg_sigmoid_factor': 50.0}
         self.save_hyperparameters('batch_size', 'hidden_dim', 'fc_last_dim',
                                   'local_embed_dim', 'neighbor_bins', 'cpg_sigmoid_factor')
 
-        # ---------- the frozen base and its two bin-level heads ----------
         self.base = pretrained_model.base
-        self.fc_epigenetic = pretrained_model.fc_epigenetic      # the nine marks per bin: USED (z_epi)
-        self.fc_bin_meth = pretrained_model.fc_meth              # bin methylation: in the checkpoint,
-        #                                                          never evaluated (see the docstring)
+        self.fc_epigenetic = pretrained_model.fc_epigenetic
+        self.fc_bin_meth = pretrained_model.fc_meth
         for mod in (self.base, self.fc_epigenetic, self.fc_bin_meth):
             for p in mod.parameters():
                 p.requires_grad = False
 
-        # ---------- the local path: in the checkpoint, never run (CPG4_RESIDUAL=0) ----------
         self.local_window = LOCAL_WINDOW
         self.local_encoder = LocalCpGEncoderV3(seq_len=LOCAL_WINDOW, embed_dim=local_embed_dim,
                                                tau=float(LOCAL_TAU), center_pool_bp=CENTER_POOL_BP)
-        in_dim = fc_last_dim + hidden_dim + local_embed_dim      # 264, as the checkpoint has it
+        in_dim = fc_last_dim + hidden_dim + local_embed_dim
         self.fc_cpg_meth = nn.Sequential(nn.LayerNorm(in_dim), nn.Linear(in_dim, 1), nn.Sigmoid())
 
-        # ---------- the tower, and everything hanging off it ----------
-        self.neighbor_bins = CONCAT_N        # 21 bins pooled into z_region / z_epi; AFTER the save
-        cond_dim = fc_last_dim + hidden_dim + 1     # 137: [seq_embed_b, epi_b, in-region flag]
+        self.neighbor_bins = CONCAT_N
+        cond_dim = fc_last_dim + hidden_dim + 1
         self._cond_dim = cond_dim
         self.tower = SeqTower(cond_dim)
         self._finish_init()
 
     def _finish_init(self):
         """The rest of __init__: everything that hangs off the tower's output."""
-        self.ln_v4 = nn.Identity()                                            # CPG4_Z_LN=0
-        # Built unconditionally by the chain, so they are in the released checkpoint and
-        # strict=True needs them -- but CPG4_HEAD_BIN=off means forward() never evaluates them.
-        # Their sizes are what make the run's 'head + LNs 22,353' add up; see new_modules().
-        self.ln_v4_region = nn.LayerNorm(self._pool_mult() * self.fc_last_dim)   # 21 x 128
-        self.ln_v4_epi = nn.LayerNorm(self._pool_mult() * self.hidden_dim)       # 21 x 8
+        self.ln_v4 = nn.Identity()
+        self.ln_v4_region = nn.LayerNorm(self._pool_mult() * self.fc_last_dim)
+        self.ln_v4_epi = nn.LayerNorm(self._pool_mult() * self.hidden_dim)
         self.delta_head = nn.Sequential(
             nn.Linear(self._rep_dim(), DELTA_HIDDEN), nn.GELU(),
             nn.Linear(DELTA_HIDDEN, 1),
         )
-        # NOT zero-initialised here: the chain zeroed delta_head only under CPG4_RESIDUAL, which is
-        # off. CPG4_DEV_INIT does it in setup() instead, which is the point that runs after any warm
-        # start -- so the zeroing sticks. The released run logs 'DEV_INIT -- zeroed delta_head.2'.
 
-        # CPG4_PRIOR_FIXED=1: g is 1 and frozen (in no optimiser group); h is learned from 0.
-        # Bare Parameters, so they are saved in the checkpoint and inference's load_checkpoint
-        # refuses a model built without them.
         self.prior_gate = nn.Parameter(torch.ones(()), requires_grad=False)
         self.prior_miss = nn.Parameter(torch.zeros(()))
         self._prior_logit = self._prior_missing = None
         self._prior_off = False
         self._prior_checked = False
 
-        # The local path never trains: CPG4_OLD_TRAINABLE=1 has no effect at CPG4_RESIDUAL=0, and
-        # configure_optimizers gives it no group either.
         for p in list(self.local_encoder.parameters()) + list(self.fc_cpg_meth.parameters()):
             p.requires_grad = False
 
@@ -855,33 +748,21 @@ class EpiStrataCpG(pl.LightningModule):
         self._batches_seen = 0
         self._diag_losses = None
         self._last_terms = None
-        self._contrib_acc = None      # read by the entry point's StepPrinter callback
+        self._contrib_acc = None
 
     def setup(self, stage):
-        """Build the dataset, the held-out-chromosome split, and everything that needs the CpG count.
-
-        This is the four setup() methods of the chain in one, in the order they ran:
-        crossregion (the split) -> fast (the block-aware wrapper) -> v3 (the local window) ->
-        v4 (the tower's dataset view, the prior, the masks).
-        """
-        # ---------------------------------------------------------------- the table
-        # CPG_DATA_PATH: read <dir>/data/encode instead of EpiGePT/data/encode, so a run can train on
-        # another table (long248x) without repointing the shared EpiGePT/data/encode link.
+        """Build the dataset, the held-out-chromosome split, and everything that needs the
+        CpG count: the split, the block-aware wrapper, the local window, the tower's dataset
+        view, the prior and the masks."""
         data_path = os.environ.get('CPG_DATA_PATH', '') or 'EpiGePT'
         train_cells = np.load(f'{data_path}/data/encode/train_test_cells.npy')
         if data_path != 'EpiGePT':
             print('CPG_DATA_PATH: CpG training data from %s/data/encode' % data_path)
         self.dataset = GenomicData(train_cells, path=data_path)
 
-        # ---------------------------------------------------------------- the split
-        # Whole regions (whole chromosomes, chr8 + chr18) are held out, so no validation CpG shares a
-        # region -- and therefore no local context and no region embedding -- with a training CpG.
         split = cross_region_split(self.dataset, mode=VAL_SPLIT_MODE, val_chroms=VAL_CHROMS,
                                    val_region_frac=VAL_REGION_FRAC, seed=VAL_SEED)
         self.val_cpg_cross = split['val_cpg']
-        # Control set: CpGs held out of training but INSIDE the training regions, so their
-        # neighbours are still seen. Comparing its loss with the cross-region loss separates
-        # "learnt local context" from "learnt transferable sequence rules".
         if INREGION_VAL_FRAC > 0:
             self.train_cpg, self.val_cpg_inregion = holdout_fraction(
                 split['train_cpg'], frac=INREGION_VAL_FRAC, seed=VAL_SEED)
@@ -890,8 +771,6 @@ class EpiStrataCpG(pl.LightningModule):
 
         n_cells = self.dataset.n_celllines
         self.train_cells = np.arange(n_cells)
-        # CPG_VAL_CELLS_FILE: validate on exactly these cells (positions in train_test_cells) --
-        # the 24 long-set samples inside long248x -- instead of a random VAL_CELL_SUBSAMPLE.
         val_cells_file = os.environ.get('CPG_VAL_CELLS_FILE', '')
         if val_cells_file:
             vc = np.load(val_cells_file).astype(np.int64)
@@ -915,10 +794,6 @@ class EpiStrataCpG(pl.LightningModule):
         print('  val CpGs (in-region control): %s'
               % (len(self.val_cpg_inregion) if self.val_cpg_inregion is not None else 'disabled'))
         print('  cell lines: %d train / %d val' % (len(self.train_cells), len(self.val_cells)))
-        # A NaN in the methylation matrix is missing coverage, not a zero. The samplers drop those
-        # (cell line, CpG) pairs -- per pair, so a site missing in one sample is still trained on in
-        # the samples that have it. A sudden drop in this rate means the target table changed, which
-        # is what turned the loss into NaN before.
         valid = valid_target_mask(self.dataset)
         print('  targets with a value (%% of cell line x CpG pairs):')
         print('    train           : %.2f%%' % (100 * valid[:, self.train_cpg].mean()))
@@ -927,8 +802,6 @@ class EpiStrataCpG(pl.LightningModule):
             print('    val (in-region) : %.2f%%'
                   % (100 * valid[np.ix_(self.val_cells, self.val_cpg_inregion)].mean()))
 
-        # Adopt the loaded GenomicData into the block-aware subclass. Wrapping rather than
-        # re-constructing keeps the memmaps and the 3M-row CpG index shared instead of opened twice.
         self.dataset = FastGenomicData(self.dataset)
         self.dataset.local_window = LOCAL_WINDOW
         self.dataset.half_window = LOCAL_WINDOW // 2
@@ -938,19 +811,14 @@ class EpiStrataCpG(pl.LightningModule):
             print('v3: WARNING validation truncated to %d batches (config %d): val_loss is NOT comparable'
                   % (V3_VAL_MAX_BATCHES, VAL_MAX_BATCHES))
 
-        # ---------------------------------------------------------------- the tower's own state
         print('v4: training batches carry %d cell lines at the same key (CPG4_TRAIN_CELLS_PER_KEY), so the '
               'across-sample term is differentiable inside a batch. Cost: %d base forwards per optimiser '
               'step -- the personal genome differs per sample, so they cannot be shared.' % (MULTICELL, MULTICELL))
-        # g is re-asserted here rather than in __init__ because setup() runs AFTER any warm start,
-        # which may have loaded a learned g from a prior-trained checkpoint.
         with torch.no_grad():
             self.prior_gate.fill_(1.0)
         self.prior_gate.requires_grad_(False)
         print('v4: prior weight g FIXED at 1 (CPG4_PRIOR_FIXED); h = %.4g still learned' % float(self.prior_miss))
         if DEV_INIT and stage in (None, 'fit'):
-            # After the warm start, so the zeroing sticks while features keep theirs. 'fit' only:
-            # scoring a trained DEV_INIT checkpoint must not re-zero its head.
             with torch.no_grad():
                 self.delta_head[-1].weight.zero_()
                 self.delta_head[-1].bias.zero_()
@@ -1034,7 +902,7 @@ class EpiStrataCpG(pl.LightningModule):
         N = int(self.neighbor_bins)
         L = source.size(0)
         offs = torch.arange(-N, N + 1, device=source.device)
-        idx = cpg_bin.long().unsqueeze(1) + offs.unsqueeze(0)              # (K, 2N+1)
+        idx = cpg_bin.long().unsqueeze(1) + offs.unsqueeze(0)
         valid = (idx >= 0) & (idx < L)
         g = source[idx.clamp(0, L - 1)] * valid.unsqueeze(-1).to(source.dtype)
         return g.reshape(g.size(0), -1)
@@ -1112,10 +980,8 @@ class EpiStrataCpG(pl.LightningModule):
     def _train_loss(pred, logit_old, delta, target, low=None):
         """The training loss for one cell: plain per-cell MSE.
 
-        CPG4_LOSS=mse and CPG4_LOW_WEIGHT=1, which is exactly _cpg_loss -- the chain's bce branch
-        and its low-methylation up-weighting are not in the released model. `low` is still accepted,
-        and must stay None: _low_mask, which built it, went with the up-weighting (CPG4_LOW_MAXCG=0
-        meant it was only ever `target < 0.5` anyway).
+        CPG4_LOSS=mse and CPG4_LOW_WEIGHT=1, which is exactly _cpg_loss: there is no
+        low-methylation up-weighting in the released model, so `low` must stay None.
         """
         if low is not None:
             raise ValueError('CPG4_LOW_WEIGHT=1 in the released model: there is no up-weighted subset, '
@@ -1138,7 +1004,7 @@ class EpiStrataCpG(pl.LightningModule):
         if self._pairdiff_mask is not None:
             ok = ok & self._pairdiff_mask[torch.as_tensor(ids, dtype=torch.long)].to(p.device)
         w = ok.to(p.dtype)
-        p0 = torch.where(ok, p, torch.zeros_like(p))               # select first: NaN * 0 is NaN
+        p0 = torch.where(ok, p, torch.zeros_like(p))
         y0 = torch.where(ok, y, torch.zeros_like(y))
         n = torch.zeros(len(uniq), dtype=p.dtype, device=p.device).index_add_(0, inv_t, w)
         mp = torch.zeros(len(uniq), dtype=p.dtype, device=p.device).index_add_(0, inv_t, p0 * w)
@@ -1147,7 +1013,7 @@ class EpiStrataCpG(pl.LightningModule):
         use = ok & keep_c[inv_t]
         n_used = int(keep_c.sum())
         if not bool(use.any()):
-            return p.sum() * 0.0, 0                                # nothing comparable; keeps the graph
+            return p.sum() * 0.0, 0
         nn_ = n.clamp(min=1)
         dev = (p0 - (mp / nn_)[inv_t]) - (y0 - (my / nn_)[inv_t])
         return (dev[use] ** 2).sum() / use.sum().to(p.dtype), n_used
@@ -1198,7 +1064,6 @@ class EpiStrataCpG(pl.LightningModule):
         """
         seg_bin0 = int(seg_bin0)
 
-        # ---- frozen base: the nine marks and the 128-dim per-bin sequence embedding
         x = self.base.convmodule(region_seq)
         x = x.transpose(1, 2)
         x = torch.cat([x, region_tf], dim=2)
@@ -1206,22 +1071,17 @@ class EpiStrataCpG(pl.LightningModule):
         seq_embed = F.relu(self.base.fc1(x[0]))
         pred_bin_epi = self.fc_epigenetic(seq_embed)
 
-        # ---- 21 bins around the CpG, pooled (CPG4_CONCAT5=1, CPG4_CONCAT_N=10)
         z_region = self._pool_bins(seq_embed[0], cpg_bin)
         z_epi = self._pool_bins(pred_bin_epi[0], cpg_bin)
 
-        # ---- the tower over the CpG's own 72-bin segment, FiLM-conditioned on those bins
         seg, cond, _ = self._segment(region_seq, seq_embed, pred_bin_epi, seg_bin0, None)
         z_v4 = self.tower(seg, cond, cpg_pos - seg_bin0 * BIN_BP)
-        h_v4 = self.ln_v4(z_v4)                     # CPG4_Z_LN=0: ln_v4 is Identity
+        h_v4 = self.ln_v4(z_v4)
 
-        # CPG4_HEAD_BIN=off: the head reads the tower alone. z_region and z_epi reach the model
-        # only through the tower's bottleneck FiLM, inside _segment -- not a second time here.
-        # They are still computed above because _segment's cond is built from them.
         rep = h_v4
         delta = self.delta_head(rep).squeeze(-1)
 
-        logit = delta                               # logit_old is None: no local path to add
+        logit = delta
         if not self._prior_off:
             if cpg_ids is None:
                 raise ValueError('the Roadmap prior is on: _forward_v4 needs cpg_ids to look it up')
@@ -1230,7 +1090,7 @@ class EpiStrataCpG(pl.LightningModule):
 
     def training_step(self, batch, batch_idx):
         """CPG4_TRAIN_CELLS_PER_KEY=4, so every batch is a group of cells at one key and the work is
-        done by _training_step_multicell. The single-cell body the chain had here is gone with it."""
+        done by _training_step_multicell."""
         if not self._prior_checked:
             self._prior_verify(batch[0])
         self.log("train_prior_gate", self.prior_gate.detach(), on_step=True, on_epoch=False)
@@ -1251,7 +1111,6 @@ class EpiStrataCpG(pl.LightningModule):
             region_seq, region_tf, local_seq, cpg_bin, target, seg_bin0, cpg_pos, is_sampled, cpg_ids = b
             pred, logit_old, delta = self._forward_v4(region_seq, region_tf, local_seq, cpg_bin,
                                                       seg_bin0, cpg_pos, cpg_ids=cpg_ids)
-            # CPG4_LOW_WEIGHT=1: no low-methylation up-weighting, so _train_loss is the plain MSE
             per_cell.append(self._train_loss(pred, logit_old, delta, target, None))
             preds.append(pred)
             targets.append(target)
@@ -1260,7 +1119,7 @@ class EpiStrataCpG(pl.LightningModule):
         loss = torch.stack(per_cell).mean()
         pd_loss, pd_n = self._pairdiff_loss(preds, targets, id_lists)
         self.log("train_loss_pairdiff", pd_loss.detach(), on_step=True, on_epoch=True)
-        self._pd_sum = getattr(self, '_pd_sum', 0.0) + float(pd_loss.detach())   # mean since the last validation
+        self._pd_sum = getattr(self, '_pd_sum', 0.0) + float(pd_loss.detach())
         self._pd_n = getattr(self, '_pd_n', 0) + 1
         self.log("train_pairdiff_cpgs", float(pd_n), on_step=True, on_epoch=True)
         loss = loss + PAIRDIFF_WEIGHT * pd_loss
@@ -1276,18 +1135,15 @@ class EpiStrataCpG(pl.LightningModule):
         CPG4_RESIDUAL=0, so the local path is frozen and gets no group; the released run has no TF
         branch, no mixture head, no trainable fc1 and no unfrozen base layer, so those groups never
         existed either. CPG4_LR_SCHED=const, so this returns a bare optimiser and the checkpoint
-        holds no lr_scheduler -- the chain's cosine/step schedule went with it.
+        holds no lr_scheduler.
         """
         tower_w = [p for _, p in self.tower.named_parameters() if p.dim() > 1]
         tower_rest = [p for _, p in self.tower.named_parameters() if p.dim() <= 1]
         head = [p for m in self.new_modules()[1:] for p in m.parameters()]
         groups = [
-            # the tower's conv / linear weights carry CPG4_WD_TOWER; its norms and biases the global decay
             {'params': tower_w, 'lr': LR_TOWER, 'weight_decay': WD_TOWER},
             {'params': tower_rest, 'lr': LR_TOWER},
             {'params': head, 'lr': LR_NEW},
-            # the prior's miss term: its own group with NO weight decay, which would otherwise pull the
-            # dial back to 0 whatever the data say. g is fixed at 1 (CPG4_PRIOR_FIXED) and in no group.
             {'params': [self.prior_miss], 'lr': PRIOR_LR, 'weight_decay': 0.0},
         ]
         return torch.optim.AdamW(groups, weight_decay=WEIGHT_DECAY)
@@ -1298,7 +1154,6 @@ class EpiStrataCpG(pl.LightningModule):
         loss = self._cpg_loss(pred, target)
         self.log("val_loss", loss, on_step=False, on_epoch=True, prog_bar=True)
         self.log("val_loss_cpg", loss, on_step=False, on_epoch=True)
-        # the Roadmap prior is always on in this configuration
         self.log("val_prior_gate", self.prior_gate.detach(), on_step=False, on_epoch=True)
         self.log("val_prior_miss", self.prior_miss.detach(), on_step=False, on_epoch=True)
         out = {'loss': loss.detach(),
@@ -1307,11 +1162,6 @@ class EpiStrataCpG(pl.LightningModule):
                'cg_count': self._cg_count(local_seq).detach().float().cpu()}
         if VAL_EXTRA:
             out['cpg_ids'] = _ids_to_numpy(cpg_ids).reshape(-1).copy()
-            # dropped: CPG4_MEAN_HEAD
-            # dropped: CPG4_TRACK_HEAD
-        # dropped: the contrib_tower term split. It was guarded by `if logit_old is not None`, and
-        # CPG4_RESIDUAL=0 makes logit_old always None -- which is why val_contrib_tower is blank in
-        # the released run's log. _term_moments and contrib_ratios went with it.
         return out
 
     def validation_epoch_end(self, outputs):
@@ -1321,7 +1171,6 @@ class EpiStrataCpG(pl.LightningModule):
         if (VAL_VAR_BATCHES > 0 and getattr(self, '_var_mask', None) is not None
                 and not getattr(self.trainer, 'running_sanity_check', False)):
             self._run_var_pass()
-        # is the TF path alive? (2026-10-07: sizes were only visible afterwards, in the checkpoints)
         t = self.tower
         if getattr(t, 'film_tf', None) is not None:
             self.log("val_tf_film_norm", t.film_tf[-1].weight.detach().float().norm().cpu())
@@ -1329,7 +1178,6 @@ class EpiStrataCpG(pl.LightningModule):
             self.log("val_tf_attn_norm", t.tf_attn.out.weight.detach().float().norm().cpu())
         if getattr(self, 'tf_attn_local', None) is not None:
             self.log("val_tf_attn_norm", self.tf_attn_local.out.weight.detach().float().norm().cpu())
-        # dropped: CPG4_TFDIFF
         if getattr(self, '_pd_n', 0):
             self.log("val_train_pairdiff_mean", torch.tensor(self._pd_sum / self._pd_n))
             self._pd_sum, self._pd_n = 0.0, 0
@@ -1345,7 +1193,6 @@ class EpiStrataCpG(pl.LightningModule):
             return
         pred, target, ids = pred[keep], target[keep], ids[keep.numpy()]
 
-        # ---- per-CpG means across the samples that scored the same CpG -> the benchmark's r_between
         uniq, inv = np.unique(ids, return_inverse=True)
         n = np.bincount(inv, minlength=len(uniq)).astype(np.float64)
         mp = np.bincount(inv, weights=pred.numpy(), minlength=len(uniq)) / np.maximum(n, 1)
@@ -1355,9 +1202,6 @@ class EpiStrataCpG(pl.LightningModule):
         if int(enough.sum()) > 2:
             self.log("val_rbetween", torch.tensor(self._pearson(torch.from_numpy(mp[enough]),
                                                                 torch.from_numpy(my[enough]))))
-        # P: the shrinkage metric. r cannot see under-dispersion -- a perfectly ranked but half-spread
-        # prediction scores r = 1.0. This ratio is the quantity where we sit at 0.43 and MELODY at 0.96, and
-        # it costs nothing here because the per-CpG means are already computed.
         if int(enough.sum()) > 2:
             sy = float(np.std(my[enough]))
             self.log("val_sd_ratio", torch.tensor(float(np.std(mp[enough])) / (sy + 1e-9)))
@@ -1371,11 +1215,6 @@ class EpiStrataCpG(pl.LightningModule):
             self.log("val_rbetween_sparse", torch.tensor(self._pearson(torch.from_numpy(mp[sp_u]),
                                                                        torch.from_numpy(my[sp_u]))))
 
-        # ---- CPG4_MEAN_HEAD: the aux head's OWN r_between. This is the experiment's decisive number --
-        # a head trained directly on the across-sample mean, scored on the ranking of across-sample means.
-        # dropped: CPG4_MEAN_HEAD
-        # dropped: CPG4_TRACK_HEAD
-        # ---- tissue specificity (CPG4_VAL_VAR_MASK section): across-sample deviations at the same CpG
         self._within_metrics(pred.numpy(), target.numpy(), ids, inv, n, "val_")
         if self._var_mask is not None:
             vm = self._var_mask[ids]
@@ -1384,7 +1223,6 @@ class EpiStrataCpG(pl.LightningModule):
                 n2 = np.bincount(inv2, minlength=len(u2)).astype(np.float64)
                 self._within_metrics(pred.numpy()[vm], target.numpy()[vm], ids[vm], inv2, n2, "val_var_")
 
-        # ---- pooled (sample, CpG) metrics restricted to the sparse strata
         sp = torch.from_numpy(np.isin(self._val_cls[ids].astype(np.int64), SPARSE_CELLS))
         self.log("val_sparse_n", torch.tensor(float(sp.sum())))
         self.log("val_sparse_n_low", torch.tensor(float((target[sp] < 0.3).sum())))
@@ -1460,12 +1298,6 @@ class EpiStrataCpG(pl.LightningModule):
         if got is None:
             return
         p, y, ids = got
-        # TF-off check: the same pass with every TF branch switched off. val_vp_tf_drop = tissue r with the TF path
-        # minus without it; ~0 means the branch is not used, whatever its weight size.
-        # dropped: the TF-off comparison (val_vp_tf_drop), which re-ran this pass with the tower's TF
-        # branch disabled to show how much of the tissue signal came through it. The released model has
-        # no TF branch at all -- no film_tf, no tf_attn, no tf_attn_local -- so it would have compared a
-        # pass with itself. rwithin_masked is kept: _within_metrics below still uses it.
         self.log("val_vp_loss", torch.tensor(float(np.mean((p - y) ** 2))))
         u, inv = np.unique(ids, return_inverse=True)
         n = np.bincount(inv, minlength=len(u)).astype(np.float64)
@@ -1496,10 +1328,6 @@ class EpiStrataCpG(pl.LightningModule):
                 n += y.numel()
                 preds.append(pred.float().cpu())
                 targets.append(y.cpu())
-                # local_seq is still the HOST tensor: line above passes `local_seq.to(dev)` as an argument and
-                # never rebinds the name, so this count stays on the CPU and matches preds/targets below. Do not
-                # "tidy" that call into `local_seq = local_seq.to(dev)` -- cg would then be a CUDA tensor and the
-                # mask on line `pred[m]` would index host tensors with a device mask.
                 cgs.append(self._cg_count(local_seq).float())
         if n == 0:
             return None
@@ -1526,7 +1354,6 @@ class EpiStrataCpG(pl.LightningModule):
             sampler = MultiCellKeySampler(dataset, MULTICELL, val_cls=getattr(self, '_val_cls', None), key_mask=km,
                                           **dict(kw, shuffle=False))
         elif VAL_ALLCELLS and not shuffle and max_batches is not None:
-            # both validation loaders: cross-region and in-region
             sampler = AllCellsKeySampler(dataset, val_cls=getattr(self, '_val_cls', None), **kw)
         else:
             sampler = CrossRegionCpGBlockSampler(dataset, **kw)
@@ -1588,9 +1415,9 @@ class EpiStrataCpG(pl.LightningModule):
         """
         L = source.size(0)
         offs = torch.arange(max_len, device=source.device)
-        idx = bin_start.unsqueeze(1) + offs.unsqueeze(0)          # (K, max_len)
-        valid = idx < bin_end.unsqueeze(1)                        # (K, max_len)
-        gathered = source[idx.clamp(max=L - 1)]                   # (K, max_len, D)
+        idx = bin_start.unsqueeze(1) + offs.unsqueeze(0)
+        valid = idx < bin_end.unsqueeze(1)
+        gathered = source[idx.clamp(max=L - 1)]
         gathered = gathered * valid.unsqueeze(-1).to(gathered.dtype)
         return gathered.sum(dim=1) / max_len
 
@@ -1611,5 +1438,4 @@ class EpiStrataCpG(pl.LightningModule):
         return float((pred * target).sum() / denom)
 
 
-# The chain's class name, so existing entry points and the eval repo keep importing it.
 ExtendedEpiGePT = EpiStrataCpG

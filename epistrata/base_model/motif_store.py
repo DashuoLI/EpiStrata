@@ -1,5 +1,5 @@
 """
-Reader for the compact motif files (per donor, uint8), written 2026-10-09.
+Reader for the compact motif files (per donor, uint8).
 
     file            (n_donors, n_bins, 711) uint8        code = round(score / scale), 0 stays 0
     file.meta.json  donors, samples (order of usable_samples_annot.txt), sample_to_donor, scale

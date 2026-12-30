@@ -14,7 +14,7 @@ def seq2mat(seq):
     seq = seq.upper()
     h = 4
     w = len(seq)
-    mat = np.zeros((h, w), dtype=bool)  # True or false in mat
+    mat = np.zeros((h, w), dtype=bool)
     for i in range(w):
         if seq[i] != 'N':
             mat[acgt2num[seq[i]], i] = 1.
@@ -46,19 +46,13 @@ def model_predict(model,seq_embeds,tf_feature):
     seq_embeds = seq_embeds.to(device)
     tf_feature = tf_feature.to(device)
     signals = model(seq_embeds,tf_feature)
-    combined_signals = torch.cat([signals[0], signals[1]], dim=-1)  # [1, 1000, 9]
+    combined_signals = torch.cat([signals[0], signals[1]], dim=-1)
     np_combined_signals = combined_signals.detach().cpu().numpy()
-    # np_signals = signals.cpu().detach().numpy()
-    # return np_signals
     return np_combined_signals
 
 def load_weights(model,path):
     map_location = 'cuda:0' if torch.cuda.is_available() else torch.device('cpu')
-    # weights_only is ONLY supported for newer torch versions (e.g., >=2)
-    # ret_dict = torch.load('pretrainModel/model.ckpt',map_location=map_location, weights_only=False)['state_dict']
-    # ret_dict = torch.load('pretrainModel/model.ckpt',map_location=map_location)['state_dict']
     ret_dict = torch.load(path,map_location="cpu")['state_dict']
-    # del ret_dict['encoder.embeddings.position_ids']
     model.load_state_dict(ret_dict)
     model = model.eval()
     model = model.cuda() if torch.cuda.is_available() else model.to(torch.device("cpu"))
@@ -74,7 +68,6 @@ def get_motif_score(tf_list, motif2tf, isContain, region_file, motifscan_file, s
     motifscore = np.empty((len(regions), len(tf_list)), dtype = 'float32')
     count = 0
     f_motifscan = open(motifscan_file,'r')
-    #skip header
     line = f_motifscan.readline()
     print(line)
     line = f_motifscan.readline()
